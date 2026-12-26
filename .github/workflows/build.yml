@@ -11,7 +11,7 @@ jobs:
           cp -r aml-src/template_of_mod/mod ./mod
           ls -la mod
                   
-                              curl -s "https://api.github.com/orgs/AndroidModLoader/repos?per_page=100" | grep '"name"'
+                              curl -s "https://api.github.com/users/AndroidModLoader/repos?per_page=100" | grep '"name"'
       - uses: nttld/setup-ndk@v1
         with:
           ndk-version: r25c
