@@ -111,8 +111,8 @@ bool InitPostFX()
         "  c.r += uWarm;\n"
         "  c.b -= uWarm * 0.7;\n"
         "  float d = distance(vUv, vec2(0.5));\n"
-        "  c *= 1.0 - smoothstep(0.5, 0.95, d) * uVig;\n"
-        "  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+        "    gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);\n"
+        
         "}\n";
     GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSrc);
     GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fsSrc);
