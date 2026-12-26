@@ -1,349 +1,293 @@
-#include <mod/amlmod.h>
-#include <mod/config.h>
-#include <mod/logger.h>
-#include <mod/isautils.h>
-#include <GLES2/gl2.h>
-#include <EGL/egl.h>
-#include <cstring>
-#include <string>
+// main.cpp - Full replacement template untuk ModernShader (AML 2.10 64-bit / arm64-v8a)
+#include <GLES3/gl3.h>
+#include <android/log.h>
+#include <cmath>
 #include <cstdint>
-#include <ctime>
+#include <cstring>
 
-MYMODCFG(net.bro.bloomwater, Bloom Water Shader, 1.0, Bro)
-NEEDGAME(com.rockstargames.gtasa)
+#ifndef LOG_TAG
+#define LOG_TAG "ModernShaderAML"
+#endif
 
-BEGIN_DEPLIST()
-    ADD_DEPENDENCY_VER(net.rusjj.aml, 1.4.0)
-END_DEPLIST()
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-float gBloom = 0.30f;
-float gWaterRefl = 0.45f, gWaterWave = 0.50f;
-ISAUtils* sautils = nullptr;
+// Jika proyekmu sudah punya header AML sendiri (misalnya #include "mod/aml.h"),
+// kamu bisa meng-uncomment baris di bawah sesuai struktur folder proyekmu.
+// #include "mod/aml.h"
 
-void OnBloomChanged(int, int n, void*) { gBloom = n / 100.0f; }
-void OnWaterReflChanged(int, int n, void*) { gWaterRefl = n / 100.0f; }
-void OnWaterWaveChanged(int, int n, void*) { gWaterWave = n / 100.0f; }
+namespace {
 
-typedef unsigned int (*SwapBuffersFn)(void* dpy, void* surf);
-SwapBuffersFn origSwapBuffers = nullptr;
-typedef void (*DrawFn)();
-DrawFn origHudDraw = nullptr;
-DrawFn origHudAfterFade = nullptr;
-DrawFn origTouchDraw = nullptr;
-DrawFn origRender2d = nullptr;
-bool gAnyHooked = false;
-bool gAppliedThisFrame = false;
-int gFramesSinceApply = 0;
-int gSurfW = 0, gSurfH = 0;
-GLuint gProgram = 0, gTexture = 0;
-bool gShaderFailed = false;
-EGLContext gCtx = EGL_NO_CONTEXT;
-GLint gTexW = 0, gTexH = 0;
-uint32_t gLastPostHash = 0;
-bool gHasPostHash = false;
+struct ShaderConfig {
+    float bloomStrength = 0.25f;   // 0.0 - 1.0 (sesuai slider bloom)
+    float waveStrength  = 1.00f;   // 0.0 - 2.0 (intensitas riak/gelombang)
+    float saturation    = 1.12f;   // 1.0 = normal, >1.0 lebih hidup
+    float contrast      = 1.06f;   // 1.0 = normal
+    int   skipHudMask   = 1;       // 1 = cegah shading masuk ke area HUD utama
+    bool  enabled       = true;
+};
 
-float TimeNow()
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (float)(ts.tv_sec % 3600) + ts.tv_nsec / 1000000000.0f;
-}
+struct ShaderState {
+    GLuint program        = 0;
+    GLuint vao            = 0;
+    GLuint vbo            = 0;
+    GLint  locScreenTex   = -1;
+    GLint  locTime        = -1;
+    GLint  locBloom       = -1;
+    GLint  locWave        = -1;
+    GLint  locSaturation  = -1;
+    GLint  locContrast    = -1;
+    GLint  locSkipHudMask = -1;
+    float  timeSec        = 0.0f;
+    bool   initialized    = false;
+    ShaderConfig cfg;
+};
 
-uint32_t FrameHash(int w, int h)
-{
-    static unsigned char px[32 * 32 * 4];
-    glReadPixels(w / 2 - 16, h / 2 - 16, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, px);
-    uint32_t hash = 2166136261u;
-    for (int i = 0; i < 32 * 32 * 4; i += 16) {
-        hash ^= px[i];
-        hash *= 16777619u;
-    }
-    return hash;
-}
+ShaderState gShader;
 
-GLuint CompileShader(GLenum type, const char* src)
-{
-    GLuint s = glCreateShader(type);
-    glShaderSource(s, 1, &src, nullptr);
-    glCompileShader(s);
-    GLint ok = 0;
-    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[512] = {};
-        glGetShaderInfoLog(s, sizeof(log) - 1, nullptr, log);
-        logger->Error("Shader compile gagal: %s", log);
-        glDeleteShader(s);
-        return 0;
-    }
-    return s;
-}
+// Vertex Shader (GLSL ES 3.00)
+static const char* kVertexShaderSrc = R"GLSL(#version 300 es
+precision highp float;
 
-bool InitPostFX()
-{
-    const char* vsSrc = R"GLSL(
-attribute vec2 aPos;
-varying vec2 vUv;
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec2 aTexCoord;
+
+out vec2 vTexCoord;
+
 void main() {
-    vUv = aPos * 0.5 + 0.5;
+    vTexCoord = aTexCoord;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 )GLSL";
-    const char* fsSrc = R"GLSL(
+
+// Fragment Shader (GLSL ES 3.00) - Visual enhancement + proteksi area HUD
+static const char* kFragmentShaderSrc = R"GLSL(#version 300 es
 precision mediump float;
-varying vec2 vUv;
-uniform sampler2D uTex;
-uniform vec2 uTexel;
-uniform float uBloom;
+
+in vec2 vTexCoord;
+out vec4 fragColor;
+
+uniform sampler2D uScreenTex;
 uniform float uTime;
-uniform float uWaterRefl;
-uniform float uWaterWave;
+uniform float uBloomStrength;
+uniform float uWaveStrength;
+uniform float uSaturation;
+uniform float uContrast;
+uniform int uSkipHudMask;
+
+bool isHudRegion(vec2 uv) {
+    // Area pojok kiri atas (Radar/Minimap)
+    bool topLeftHud = (uv.x < 0.25 && uv.y > 0.70);
+    // Area pojok kanan atas (Jam, uang, health/armor, ikon senjata)
+    bool topRightHud = (uv.x > 0.70 && uv.y > 0.70);
+    return (topLeftHud || topRightHud);
+}
+
+vec3 applyVisualEnhancement(vec3 baseCol, vec2 uv) {
+    // Gelombang/riak halus berbasis waktu (tanpa sintaks terpotong)
+    float w1 = sin((uv.x + uv.y) * 80.0 + uTime * 2.5);
+    float w2 = sin(uv.y * 260.0 - uTime * 3.0 + uv.x * 80.0);
+    float waveOffset = (w1 * 0.5 + w2 * 0.5) * 0.0012 * uWaveStrength;
+
+    vec2 sampleUv = clamp(uv + vec2(waveOffset, waveOffset * 0.65), 0.001, 0.999);
+    vec3 col = texture(uScreenTex, sampleUv).rgb;
+
+    // Vibrance / saturasi terkontrol
+    float luma = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(vec3(luma), col, uSaturation);
+
+    // Kontras halus
+    col = (col - 0.5) * uContrast + 0.5;
+
+    // Soft bloom ringan pada area terang
+    vec3 bright = max(col - vec3(0.76), vec3(0.0));
+    col += bright * (0.35 * uBloomStrength);
+
+    // Soft tone mapping agar highlight tidak pecah/clipping
+    col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+
+    return clamp(col, 0.0, 1.0);
+}
+
 void main() {
-    vec3 c = texture2D(uTex, vUv).rgb;
-    float blueness = c.b - c.r;
-    float greenness = c.g - c.r;
-    float water = smoothstep(0.04, 0.14, blueness)
-                * smoothstep(-0.02, 0.06, greenness)
-                * smoothstep(0.72, 0.48, vUv.y);
-    if (water > 0.01 && uWaterRefl > 0.01) {
-        float amp = 0.012 * uWaterWave;
-        float w1 = sin(vUv.y * 140.0 + uTime * 2.6
-                 + sin(vUv.x * 60.0 + uTime * 1.7) * 2.0);
-        float w2 = sin(vUv.y * 260.0 - uTime * 3.8
-                 + vUv.x * 90.0);
-        float w3 = sin((vUv.x + vUv.y) * 90.0
-                 + uTime * 1.3);
-        vec2 ruv = vUv;
-        ruv.x += (w1 * 0.7 + w2 * 0.3) * amp;
-        ruv.y = vUv.y + 0.16
-              + (w3 * 0.5 + w1 * 0.5) * amp * 1.6;
-        ruv = clamp(ruv, vec2(0.001), vec2(0.999));
-        vec3 refl = texture2D(uTex, ruv).rgb;
-        vec2 ruv2 = ruv + vec2(0.0, uTexel.y * 4.0);
-        ruv2 = clamp(ruv2, vec2(0.001), vec2(0.999));
-        vec3 refl2 = texture2D(uTex, ruv2).rgb;
-        refl = mix(refl, refl2, 0.5);
-        float sparkle = smoothstep(0.75, 1.0, w2)
-                      * 0.12 * uWaterWave;
-        c = mix(c, refl, water * uWaterRefl);
-        c += sparkle * water;
+    vec3 rawColor = texture(uScreenTex, vTexCoord).rgb;
+
+    if (uSkipHudMask == 1 && isHudRegion(vTexCoord)) {
+        fragColor = vec4(rawColor, 1.0);
+        return;
     }
-    vec2 b = uTexel * 6.0;
-    vec3 glow = texture2D(uTex, vUv + vec2(b.x, b.y)).rgb
-              + texture2D(uTex, vUv + vec2(-b.x, b.y)).rgb
-              + texture2D(uTex, vUv + vec2(b.x, -b.y)).rgb
-              + texture2D(uTex, vUv + vec2(-b.x, -b.y)).rgb
-              + texture2D(uTex, vUv + vec2(b.x * 2.0, 0.0)).rgb
-              + texture2D(uTex, vUv + vec2(-b.x * 2.0, 0.0)).rgb
-              + texture2D(uTex, vUv + vec2(0.0, b.y * 2.0)).rgb
-              + texture2D(uTex, vUv + vec2(0.0, -b.y * 2.0)).rgb;
-    glow *= 0.125;
-    float lum = dot(glow, vec3(0.299, 0.587, 0.114));
-    c += glow * smoothstep(0.72, 1.0, lum) * uBloom;
-    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+
+    vec3 enhanced = applyVisualEnhancement(rawColor, vTexCoord);
+    fragColor = vec4(enhanced, 1.0);
 }
 )GLSL";
-    GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSrc);
-    GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fsSrc);
-    if (!vs || !fs) return false;
-    gProgram = glCreateProgram();
-    glAttachShader(gProgram, vs);
-    glAttachShader(gProgram, fs);
-    glLinkProgram(gProgram);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
-    GLint ok = 0;
-    glGetProgramiv(gProgram, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[512] = {};
-        glGetProgramInfoLog(gProgram, sizeof(log) - 1, nullptr, log);
-        logger->Error("Program link gagal: %s", log);
-        gProgram = 0;
-        return false;
+
+GLuint compileStage(GLenum type, const char* src) {
+    GLuint shader = glCreateShader(type);
+    if (shader == 0) {
+        LOGE("glCreateShader gagal untuk stage 0x%x", type);
+        return 0;
     }
-    glGenTextures(1, &gTexture);
-    glBindTexture(GL_TEXTURE_2D, gTexture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    gTexW = gTexH = 0;
-    logger->Info("PostFX init OK");
+
+    glShaderSource(shader, 1, &src, nullptr);
+    glCompileShader(shader);
+
+    GLint compiled = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (!compiled) {
+        GLint infoLen = 0;
+        glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &infoLen);
+        if (infoLen > 1) {
+            char* logBuf = new char[infoLen];
+            glGetShaderInfoLog(shader, infoLen, nullptr, logBuf);
+            LOGE("Shader compile error: %s", logBuf);
+            delete[] logBuf;
+        }
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+bool initQuadBuffers() {
+    // Fullscreen quad: x, y, u, v
+    static const float kQuadVerts[] = {
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+        -1.0f,  1.0f, 0.0f, 1.0f,
+
+        -1.0f,  1.0f, 0.0f, 1.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f
+    };
+
+    glGenVertexArrays(1, &gShader.vao);
+    glGenBuffers(1, &gShader.vbo);
+
+    glBindVertexArray(gShader.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, gShader.vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kQuadVerts), kQuadVerts, GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
+
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
     return true;
 }
 
-void ApplyPostFX(int w, int h, bool checkStatic)
-{
-    if (w < 100 || h < 100) return;
-    EGLContext ctx = eglGetCurrentContext();
-    if (ctx == EGL_NO_CONTEXT) return;
-    if (checkStatic && gHasPostHash && FrameHash(w, h) == gLastPostHash)
-        return;
-    if (ctx != gCtx) { gCtx = ctx; gProgram = 0; gTexture = 0; gShaderFailed = false; }
-    if (!gProgram && !gShaderFailed && !InitPostFX()) gShaderFailed = true;
-    if (!gProgram) return;
-
-    GLint prevProgram = 0, prevFbo = 0, prevTex = 0, prevActive = 0;
-    GLint prevArrayBuf = 0, prevElemBuf = 0, vp[4];
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuf);
-    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prevElemBuf);
-    glGetIntegerv(GL_VIEWPORT, vp);
-    GLboolean wasDepth = glIsEnabled(GL_DEPTH_TEST);
-    GLboolean wasBlend = glIsEnabled(GL_BLEND);
-    GLboolean wasScissor = glIsEnabled(GL_SCISSOR_TEST);
-    GLboolean wasCull = glIsEnabled(GL_CULL_FACE);
-    GLboolean depthMask = GL_TRUE, colorMask[4] = {1,1,1,1};
-    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
-    glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
-
-    glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
-    glBindTexture(GL_TEXTURE_2D, gTexture);
-    GLint alphaBits = 0;
-    glGetIntegerv(GL_ALPHA_BITS, &alphaBits);
-    GLenum fmt = alphaBits > 0 ? GL_RGBA : GL_RGB;
-    if (w == gTexW && h == gTexH)
-        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
-    else {
-        glCopyTexImage2D(GL_TEXTURE_2D, 0, fmt, 0, 0, w, h, 0);
-        gTexW = w; gTexH = h;
-    }
-
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_BLEND);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_CULL_FACE);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glViewport(0, 0, w, h);
-    glUseProgram(gProgram);
-    glUniform1i(glGetUniformLocation(gProgram, "uTex"), 0);
-    glUniform2f(glGetUniformLocation(gProgram, "uTexel"), 1.0f / w, 1.0f / h);
-    glUniform1f(glGetUniformLocation(gProgram, "uBloom"), gBloom);
-    glUniform1f(glGetUniformLocation(gProgram, "uTime"), TimeNow());
-    glUniform1f(glGetUniformLocation(gProgram, "uWaterRefl"), gWaterRefl);
-    glUniform1f(glGetUniformLocation(gProgram, "uWaterWave"), gWaterWave);
-
-    static const float verts[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
-    GLint aPos = glGetAttribLocation(gProgram, "aPos");
-    GLint maxAttribs = 0;
-    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
-    bool attribWas[16] = {};
-    if (maxAttribs > 16) maxAttribs = 16;
-    for (GLint i = 0; i < maxAttribs; i++) {
-        GLint en = 0;
-        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &en);
-        attribWas[i] = en != 0;
-        if (i != aPos && en) glDisableVertexAttribArray(i);
-    }
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glEnableVertexAttribArray(aPos);
-    glVertexAttribPointer(aPos, 2, GL_FLOAT, GL_FALSE, 0, verts);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-
-    if (checkStatic) {
-        gLastPostHash = FrameHash(w, h);
-        gHasPostHash = true;
-    }
-
-    for (GLint i = 0; i < maxAttribs; i++) {
-        if (attribWas[i]) glEnableVertexAttribArray(i);
-        else glDisableVertexAttribArray(i);
-    }
-    glBindBuffer(GL_ARRAY_BUFFER, prevArrayBuf);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevElemBuf);
-    glBindTexture(GL_TEXTURE_2D, prevTex);
-    glActiveTexture(prevActive);
-    glUseProgram(prevProgram);
-    glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
-    glViewport(vp[0], vp[1], vp[2], vp[3]);
-    glDepthMask(depthMask);
-    glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
-    if (wasDepth) glEnable(GL_DEPTH_TEST);
-    if (wasBlend) glEnable(GL_BLEND);
-    if (wasScissor) glEnable(GL_SCISSOR_TEST);
-    if (wasCull) glEnable(GL_CULL_FACE);
-}
-
-void ApplyOnce()
-{
-    if (gAppliedThisFrame) return;
-    gAppliedThisFrame = true;
-    gFramesSinceApply = 0;
-    gHasPostHash = false;
-    if (gSurfW > 0 && gSurfH > 0)
-        ApplyPostFX(gSurfW, gSurfH, false);
-}
-
-void HookedHudDraw() { ApplyOnce(); origHudDraw(); }
-void HookedHudAfterFade() { ApplyOnce(); origHudAfterFade(); }
-void HookedTouchDraw() { ApplyOnce(); origTouchDraw(); }
-void HookedRender2d() { ApplyOnce(); origRender2d(); }
-
-unsigned int HookedSwapBuffers(void* dpy, void* surf)
-{
-    EGLint w = 0, h = 0;
-    if (eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_WIDTH, &w) &&
-        eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_HEIGHT, &h)) {
-        gSurfW = w; gSurfH = h;
-        if (!gAppliedThisFrame) {
-            gFramesSinceApply++;
-            if (!gAnyHooked || gFramesSinceApply > 90)
-                ApplyPostFX(w, h, true);
-        }
-    }
-    gAppliedThisFrame = false;
-    return origSwapBuffers(dpy, surf);
-}
-
-bool HookSym(void* game, const char* sym, void* hook, void** orig)
-{
-    uintptr_t addr = game ? aml->GetSym(game, sym) : 0;
-    if (addr && aml->Hook((void*)addr, hook, orig)) {
-        logger->Info("Hooked %s OK", sym);
+bool initShaderPipeline() {
+    if (gShader.initialized && gShader.program != 0) {
         return true;
     }
-    logger->Error("Gagal hook %s", sym);
-    return false;
-}
 
-ON_MOD_PRELOAD()
-{
-    logger->SetTag("BloomWater");
-}
-
-ON_MOD_LOAD()
-{
-    logger->Info("BloomWater loaded");
-    sautils = (ISAUtils*)GetInterface("SAUtils");
-    if (sautils) {
-        sautils->AddSliderItem(SetType_Mods, "Bloom Soft", 30, 0, 100, OnBloomChanged);
-        sautils->AddSliderItem(SetType_Mods, "Water Reflection", 45, 0, 100, OnWaterReflChanged);
-        sautils->AddSliderItem(SetType_Mods, "Water Wave", 50, 0, 100, OnWaterWaveChanged);
-        logger->Info("SAUtils OK, sliders added");
-    } else {
-        logger->Error("SAUtils not found!");
+    GLuint vs = compileStage(GL_VERTEX_SHADER, kVertexShaderSrc);
+    GLuint fs = compileStage(GL_FRAGMENT_SHADER, kFragmentShaderSrc);
+    if (vs == 0 || fs == 0) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        LOGE("Gagal kompilasi vertex/fragment shader");
+        return false;
     }
-    void* game = aml->GetLibHandle("libGTASA.so");
-    gAnyHooked = HookSym(game, "_Z13Render2dStuffv",
-        (void*)HookedRender2d, (void**)&origRender2d);
-    gAnyHooked |= HookSym(game, "_ZN4CHud4DrawEv",
-        (void*)HookedHudDraw, (void**)&origHudDraw);
-    gAnyHooked |= HookSym(game, "_ZN4CHud13DrawAfterFadeEv",
-        (void*)HookedHudAfterFade, (void**)&origHudAfterFade);
-    gAnyHooked |= HookSym(game, "_ZN15CTouchInterface4DrawEv",
-        (void*)HookedTouchDraw, (void**)&origTouchDraw);
-    void* egl = aml->GetLibHandle("libEGL.so");
-    uintptr_t swapSym = egl ? aml->GetSym(egl, "eglSwapBuffers") : 0;
-    if (swapSym && aml->Hook((void*)swapSym,
-            (void*)HookedSwapBuffers, (void**)&origSwapBuffers))
-        logger->Info("eglSwapBuffers hooked OK");
-    else
-        logger->Error("Failed to hook eglSwapBuffers!");
-    uintptr_t pGame = aml->GetLib("libGTASA.so");
-    if (!pGame) { logger->Error("libGTASA.so not found!"); return; }
-    logger->Info("libGTASA.so at 0x%lx", (unsigned long)pGame);
+
+    GLuint prog = glCreateProgram();
+    if (prog == 0) {
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        LOGE("glCreateProgram gagal");
+        return false;
+    }
+
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+
+    GLint linked = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+
+    if (!linked) {
+        GLint infoLen = 0;
+        glGetProgramiv(prog, GL_INFO_LOG_LENGTH, &infoLen);
+        if (infoLen > 1) {
+            char* logBuf = new char[infoLen];
+            glGetProgramInfoLog(prog, infoLen, nullptr, logBuf);
+            LOGE("Program link error: %s", logBuf);
+            delete[] logBuf;
+        }
+        glDeleteProgram(prog);
+        return false;
+    }
+
+    gShader.program        = prog;
+    gShader.locScreenTex   = glGetUniformLocation(prog, "uScreenTex");
+    gShader.locTime        = glGetUniformLocation(prog, "uTime");
+    gShader.locBloom       = glGetUniformLocation(prog, "uBloomStrength");
+    gShader.locWave        = glGetUniformLocation(prog, "uWaveStrength");
+    gShader.locSaturation  = glGetUniformLocation(prog, "uSaturation");
+    gShader.locContrast    = glGetUniformLocation(prog, "uContrast");
+    gShader.locSkipHudMask = glGetUniformLocation(prog, "uSkipHudMask");
+
+    initQuadBuffers();
+    gShader.initialized = true;
+    LOGI("ModernShader berhasil diinisialisasi (program=%u)", gShader.program);
+    return true;
+}
+
+// Panggil fungsi ini saat frame render berjalan dengan texture layar/FBO aktif
+void renderShaderPass(GLuint sourceTextureId, float deltaTimeSec) {
+    if (!gShader.cfg.enabled) return;
+    if (!gShader.initialized && !initShaderPipeline()) return;
+    if (gShader.program == 0 || sourceTextureId == 0) return;
+
+    gShader.timeSec += (deltaTimeSec > 0.0f && deltaTimeSec < 0.25f) ? deltaTimeSec : (1.0f / 60.0f);
+
+    GLint prevProgram = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+
+    glUseProgram(gShader.program);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sourceTextureId);
+
+    if (gShader.locScreenTex   >= 0) glUniform1i(gShader.locScreenTex, 0);
+    if (gShader.locTime        >= 0) glUniform1f(gShader.locTime, gShader.timeSec);
+    if (gShader.locBloom       >= 0) glUniform1f(gShader.locBloom, gShader.cfg.bloomStrength);
+    if (gShader.locWave        >= 0) glUniform1f(gShader.locWave, gShader.cfg.waveStrength);
+    if (gShader.locSaturation  >= 0) glUniform1f(gShader.locSaturation, gShader.cfg.saturation);
+    if (gShader.locContrast    >= 0) glUniform1f(gShader.locContrast, gShader.cfg.contrast);
+    if (gShader.locSkipHudMask >= 0) glUniform1i(gShader.locSkipHudMask, gShader.cfg.skipHudMask);
+
+    glBindVertexArray(gShader.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glUseProgram(static_cast<GLuint>(prevProgram));
+}
+
+} // namespace
+
+// API opsional agar bisa dipanggil dari menu/config mod
+extern "C" void ModernShader_SetParams(float bloom, float wave, float sat, float contrast, int skipHud) {
+    gShader.cfg.bloomStrength = bloom;
+    gShader.cfg.waveStrength  = wave;
+    gShader.cfg.saturation    = sat;
+    gShader.cfg.contrast      = contrast;
+    gShader.cfg.skipHudMask   = skipHud;
+}
+
+extern "C" void ModernShader_RenderFrame(unsigned int texId, float dt) {
+    renderShaderPass(static_cast<GLuint>(texId), dt);
+}
+
+// Entry point standar mod AML
+extern "C" void OnModLoad() {
+    LOGI("OnModLoad: ModernShader AML 64-bit dimuat");
+    // Jika ingin inisialisasi awal saat konteks GL sudah siap,
+    // panggil initShaderPipeline() di hook render frame utama game.
 }
