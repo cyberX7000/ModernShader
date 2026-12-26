@@ -1,4 +1,3 @@
-// main.cpp - ModernShader (AML 2.10 64-bit / arm64-v8a) dengan INI Config
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <cmath>
@@ -7,6 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <sys/stat.h>
+#include <vector>
 
 #ifndef LOG_TAG
 #define LOG_TAG "ModernShaderAML"
@@ -15,18 +16,14 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-// Jika proyekmu sudah punya header AML sendiri (misalnya #include "mod/aml.h"),
-// kamu bisa meng-uncomment baris di bawah sesuai struktur folder proyekmu.
-// #include "mod/aml.h"
-
 namespace {
 
 struct ShaderConfig {
-    float bloomStrength = 0.25f;   // 0.0 - 1.0
-    float waveStrength  = 1.00f;   // 0.0 - 2.0
-    float saturation    = 1.12f;   // 1.0 = normal, >1.0 lebih hidup
-    float contrast      = 1.06f;   // 1.0 = normal
-    int   skipHudMask   = 1;       // 1 = cegah shading masuk ke area HUD utama
+    float bloomStrength = 0.25f;
+    float waveStrength  = 1.00f;
+    float saturation    = 1.12f;
+    float contrast      = 1.06f;
+    int   skipHudMask   = 1;
     bool  enabled       = true;
 };
 
@@ -44,13 +41,13 @@ struct ShaderState {
     GLint  locEnabled     = -1;
     float  timeSec        = 0.0f;
     bool   initialized    = false;
+    bool   configLoaded   = false;
     ShaderConfig cfg;
-    std::string configPath = "/sdcard/Android/data/com.rockstargames.gtasa/files/configs/ModernShader.ini";
+    std::string activeConfigPath;
 };
 
 ShaderState gShader;
 
-// Helper trim spasi untuk parsing INI
 std::string trimStr(const std::string& s) {
     size_t start = s.find_first_not_of(" \t\r\n");
     if (start == std::string::npos) return "";
@@ -58,11 +55,37 @@ std::string trimStr(const std::string& s) {
     return s.substr(start, end - start + 1);
 }
 
-bool saveConfigToIni(const char* path) {
-    if (!path || path[0] == '\0') return false;
-    FILE* f = std::fopen(path, "w");
+void ensureParentDirs(const std::string& filePath) {
+    std::string current;
+    for (size_t i = 0; i < filePath.size(); ++i) {
+        char c = filePath[i];
+        current.push_back(c);
+        if (c == '/' && current.size() > 1) {
+            mkdir(current.c_str(), 0777);
+        }
+    }
+}
+
+std::vector<std::string> getCandidateConfigPaths() {
+    std::vector<std::string> paths;
+    if (!gShader.activeConfigPath.empty()) {
+        paths.push_back(gShader.activeConfigPath);
+    }
+    paths.push_back("/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/configs/ModernShader.ini");
+    paths.push_back("/sdcard/Android_unprotected/data/com.rockstargames.gtasa/configs/ModernShader.ini");
+    paths.push_back("/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/files/ModernShader.ini");
+    paths.push_back("/sdcard/Android/data/com.rockstargames.gtasa/configs/ModernShader.ini");
+    paths.push_back("/sdcard/ModernShader.ini");
+    return paths;
+}
+
+bool writeIniFile(const std::string& path) {
+    if (path.empty()) return false;
+    ensureParentDirs(path);
+
+    FILE* f = std::fopen(path.c_str(), "w");
     if (!f) {
-        LOGE("Gagal membuka file config untuk ditulis: %s", path);
+        LOGE("Gagal menulis config ke: %s", path.c_str());
         return false;
     }
 
@@ -75,17 +98,14 @@ bool saveConfigToIni(const char* path) {
     std::fprintf(f, "SkipHudMask=%d\n", gShader.cfg.skipHudMask);
     std::fclose(f);
 
-    LOGI("Config disimpan ke: %s", path);
+    gShader.activeConfigPath = path;
+    LOGI("Config berhasil disimpan ke: %s", path.c_str());
     return true;
 }
 
-bool loadConfigFromIni(const char* path) {
-    if (!path || path[0] == '\0') return false;
-    FILE* f = std::fopen(path, "r");
-    if (!f) {
-        LOGI("File config belum ada (%s), membuat default...", path);
-        return saveConfigToIni(path);
-    }
+bool parseIniFile(const std::string& path) {
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) return false;
 
     char lineBuf[256];
     while (std::fgets(lineBuf, sizeof(lineBuf), f)) {
@@ -116,7 +136,10 @@ bool loadConfigFromIni(const char* path) {
     }
 
     std::fclose(f);
-    LOGI("Config dimuat: Enabled=%d Bloom=%.2f Wave=%.2f Sat=%.2f Contrast=%.2f SkipHud=%d",
+    gShader.activeConfigPath = path;
+    gShader.configLoaded = true;
+    LOGI("Config dimuat dari %s: Enabled=%d Bloom=%.2f Wave=%.2f Sat=%.2f Contrast=%.2f SkipHud=%d",
+         path.c_str(),
          gShader.cfg.enabled ? 1 : 0,
          gShader.cfg.bloomStrength,
          gShader.cfg.waveStrength,
@@ -126,7 +149,26 @@ bool loadConfigFromIni(const char* path) {
     return true;
 }
 
-// Vertex Shader (GLSL ES 3.00)
+bool loadOrCreateConfig() {
+    std::vector<std::string> candidates = getCandidateConfigPaths();
+
+    for (const auto& p : candidates) {
+        if (parseIniFile(p)) {
+            return true;
+        }
+    }
+
+    for (const auto& p : candidates) {
+        if (writeIniFile(p)) {
+            gShader.configLoaded = true;
+            return true;
+        }
+    }
+
+    LOGE("Tidak ada path config yang bisa diakses untuk baca/tulis");
+    return false;
+}
+
 static const char* kVertexShaderSrc = R"GLSL(#version 300 es
 precision highp float;
 
@@ -141,7 +183,6 @@ void main() {
 }
 )GLSL";
 
-// Fragment Shader (GLSL ES 3.00) - Visual enhancement + proteksi area HUD
 static const char* kFragmentShaderSrc = R"GLSL(#version 300 es
 precision mediump float;
 
@@ -350,6 +391,9 @@ bool initShaderPipeline() {
 }
 
 void renderShaderPass(GLuint sourceTextureId, float deltaTimeSec) {
+    if (!gShader.configLoaded) {
+        loadOrCreateConfig();
+    }
     if (!gShader.cfg.enabled) return;
     if (!gShader.initialized && !initShaderPipeline()) return;
     if (gShader.program == 0 || gShader.vao == 0 || sourceTextureId == 0) return;
@@ -391,19 +435,24 @@ void renderShaderPass(GLuint sourceTextureId, float deltaTimeSec) {
 
 } // namespace
 
-// API opsional agar bisa dipanggil dari menu/config mod
 extern "C" void ModernShader_SetConfigPath(const char* path) {
     if (path && path[0] != '\0') {
-        gShader.configPath = path;
+        gShader.activeConfigPath = path;
+        loadOrCreateConfig();
     }
 }
 
 extern "C" int ModernShader_LoadConfig() {
-    return loadConfigFromIni(gShader.configPath.c_str()) ? 1 : 0;
+    return loadOrCreateConfig() ? 1 : 0;
 }
 
 extern "C" int ModernShader_SaveConfig() {
-    return saveConfigToIni(gShader.configPath.c_str()) ? 1 : 0;
+    std::string target = gShader.activeConfigPath;
+    if (target.empty()) {
+        auto candidates = getCandidateConfigPaths();
+        if (!candidates.empty()) target = candidates[0];
+    }
+    return writeIniFile(target) ? 1 : 0;
 }
 
 extern "C" void ModernShader_SetParams(float bloom, float wave, float sat, float contrast, int skipHud) {
@@ -412,20 +461,19 @@ extern "C" void ModernShader_SetParams(float bloom, float wave, float sat, float
     gShader.cfg.saturation    = sat;
     gShader.cfg.contrast      = contrast;
     gShader.cfg.skipHudMask   = (skipHud != 0) ? 1 : 0;
-    saveConfigToIni(gShader.configPath.c_str());
+    ModernShader_SaveConfig();
 }
 
 extern "C" void ModernShader_SetEnabled(int enabled) {
     gShader.cfg.enabled = (enabled != 0);
-    saveConfigToIni(gShader.configPath.c_str());
+    ModernShader_SaveConfig();
 }
 
 extern "C" void ModernShader_RenderFrame(unsigned int texId, float dt) {
     renderShaderPass(static_cast<GLuint>(texId), dt);
 }
 
-// Entry point standar mod AML
 extern "C" void OnModLoad() {
     LOGI("OnModLoad: ModernShader AML 64-bit dimuat");
-    loadConfigFromIni(gShader.configPath.c_str());
+    loadOrCreateConfig();
 }
