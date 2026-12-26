@@ -143,6 +143,9 @@ bool InitPostFX()
 
 unsigned int HookedSwapBuffers(void* dpy, void* surf)
 {
+        glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    return origSwapBuffers(dpy, surf);
     GLint vp[4];
     glGetIntegerv(GL_VIEWPORT, vp);
     int w = vp[2];
