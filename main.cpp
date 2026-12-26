@@ -23,6 +23,12 @@ void OnSatChanged(int nOld, int nNew, void* pData) { gSaturation = nNew / 100.0f
 void OnConChanged(int nOld, int nNew, void* pData) { gContrast   = nNew / 100.0f; }
 void OnBriChanged(int nOld, int nNew, void* pData) { gBrightness = nNew / 100.0f; }
 void OnWarChanged(int nOld, int nNew, void* pData) { gWarmth     = nNew / 100.0f; }
+float gBloom = 0.55f;
+float gVignette = 0.35f;
+float gSharpen = 0.45f;
+void OnBloomChanged(int nOld, int nNew, void* pData) { gBloom = nNew / 100.0f; }
+void OnVigChanged(int nOld, int nNew, void* pData) { gVignette = nNew / 100.0f; }
+void OnSharpChanged(int nOld, int nNew, void* pData) { gSharpen = nNew / 100.0f; }
 void OnRenderEffects(void* pData)
 {
     GLint vp[4];
@@ -81,6 +87,9 @@ bool InitPostFX()
         "uniform float uCon;\n"
         "uniform float uBri;\n"
         "uniform float uWarm;\n"
+            "uniform float uBloom;\n"
+        "uniform float uVig;\n"
+        "uniform float uSharp;\n"
         "void main() {\n"
         "  vec3 c = texture2D(uTex, vUv).rgb;\n"
         "  vec3 blur = texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).rgb\n"
@@ -88,7 +97,7 @@ bool InitPostFX()
         "            + texture2D(uTex, vUv + vec2(0.0, uTexel.y)).rgb\n"
         "            + texture2D(uTex, vUv - vec2(0.0, uTexel.y)).rgb;\n"
         "  blur *= 0.25;\n"
-        "  c += (c - blur) * 0.45;\n"
+        "  c += (c - blur) * uSharp;\n"
         "  vec2 b = uTexel * 6.0;\n"
         "  vec3 glow = texture2D(uTex, vUv + vec2(b.x, b.y)).rgb\n"
         "            + texture2D(uTex, vUv + vec2(-b.x, b.y)).rgb\n"
@@ -100,7 +109,7 @@ bool InitPostFX()
         "            + texture2D(uTex, vUv + vec2(0.0, -b.y * 2.0)).rgb;\n"
         "  glow *= 0.125;\n"
         "  float lum = dot(glow, vec3(0.299, 0.587, 0.114));\n"
-        "  c += glow * smoothstep(0.55, 1.0, lum) * 0.55;\n"
+        "  c += glow * smoothstep(0.55, 1.0, lum) * uBloom;\n"
         "  c = (c - 0.5) * uCon + 0.5;\n"
         "  c *= uBri;\n"
         "  float gray = dot(c, vec3(0.299, 0.587, 0.114));\n"
@@ -108,7 +117,7 @@ bool InitPostFX()
         "  c.r += uWarm;\n"
         "  c.b -= uWarm * 0.7;\n"
         "  float d = distance(vUv, vec2(0.5));\n"
-        "  c *= 1.0 - smoothstep(0.5, 0.95, d) * 0.35;\n"
+        "  c *= 1.0 - smoothstep(0.5, 0.95, d) * uVig;\n"
         "  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
         "}\n";
     GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSrc);
@@ -164,6 +173,9 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
         glUniform1f(glGetUniformLocation(gProgram, "uCon"), gContrast);
         glUniform1f(glGetUniformLocation(gProgram, "uBri"), gBrightness);
         glUniform1f(glGetUniformLocation(gProgram, "uWarm"), gWarmth);
+                glUniform1f(glGetUniformLocation(gProgram, "uBloom"), gBloom);
+        glUniform1f(glGetUniformLocation(gProgram, "uVig"), gVignette);
+        glUniform1f(glGetUniformLocation(gProgram, "uSharp"), gSharpen);
         static const float verts[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
         GLint aPos = glGetAttribLocation(gProgram, "aPos");
         glEnableVertexAttribArray(aPos);
@@ -198,13 +210,16 @@ ON_MOD_LOAD()
     logger->Info("ModernShader loaded - Poco X3 Pro preset");
         sautils = (ISAUtils*)GetInterface("SAUtils");
     if (sautils) {
-        sautils->AddSliderItem(SetType_Mods, "Saturation V2", 118, 0, 200, OnSatChanged);
+        sautils->AddSliderItem(SetType_Mods, "Saturation V3", 118, 0, 200, OnSatChanged);
         sautils->AddSliderItem(SetType_Mods, "Contrast",   108, 0, 200, OnConChanged);
         sautils->AddSliderItem(SetType_Mods, "Brightness", 103, 0, 200, OnBriChanged);
         sautils->AddSliderItem(SetType_Mods, "Warmth",       4, -50, 50, OnWarChanged);
+                sautils->AddSliderItem(SetType_Mods, "Bloom",    55, 0, 150, OnBloomChanged);
+        sautils->AddSliderItem(SetType_Mods, "Vignette", 35, 0, 100, OnVigChanged);
+        sautils->AddSliderItem(SetType_Mods, "Sharpen",  45, 0, 150, OnSharpChanged);
                                         void* egl = aml->GetLibHandle("libEGL.so");
                 uintptr_t swapSym = egl ? aml->GetSym(egl, "eglSwapBuffers") : 0;
-                if (swapSym && aml->Hook(egl, (void*)swapSym, (void**)&origSwapBuffers)) {
+                        if (swapSym && aml->Hook((void*)swapSym, (void*)HookedSwapBuffers, (void**)&origSwapBuffers)) {
             logger->Info("eglSwapBuffers hooked OK");
         } else {
             logger->Error("Failed to hook eglSwapBuffers!");
