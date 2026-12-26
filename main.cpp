@@ -22,6 +22,36 @@
 
 namespace {
 
+enum SliderId {
+    SLIDER_SHARPENING = 0,
+    SLIDER_BLOOM      = 1,
+    SLIDER_WATERWAVE  = 2,
+    SLIDER_COUNT      = 3
+};
+
+struct SliderEntry {
+    const char* key;
+    const char* label;
+    float value;
+    float minVal;
+    float maxVal;
+    float stepVal;
+};
+
+struct PanelRect {
+    float x, y, w, h;
+};
+
+struct OverlayRenderer {
+    GLuint program      = 0;
+    GLuint vao          = 0;
+    GLuint vbo          = 0;
+    GLint  locRect      = -1;
+    GLint  locScreen    = -1;
+    GLint  locColor     = -1;
+    bool   ready        = false;
+};
+
 struct ShaderConfig {
     float bloomStrength    = 0.25f;
     float waveStrength     = 1.00f;
@@ -36,6 +66,8 @@ struct ShaderConfig {
     bool  enabled          = true;
     int   menuVisible      = 0;
     int   selectedParam    = 0;
+    int   activeSlider     = SLIDER_SHARPENING;
+    bool  draggingSlider   = false;
     int   presetIndex      = 0;
     int   autoReloadSec    = 1;
 };
@@ -67,6 +99,12 @@ struct ShaderState {
     bool   configLoaded    = false;
     ShaderConfig cfg;
     std::string activeConfigPath;
+    OverlayRenderer overlay;
+    SliderEntry sliders[SLIDER_COUNT] = {
+        { "SharpenStrength", "Sharpening", 0.40f, 0.00f, 2.00f, 0.05f },
+        { "BloomStrength",   "Bloom",      0.25f, 0.00f, 2.00f, 0.05f },
+        { "WaveStrength",    "Waterwave",  1.00f, 0.00f, 3.00f, 0.05f }
+    };
 };
 
 ShaderState gShader;
@@ -80,6 +118,10 @@ std::string trimStr(const std::string& s) {
     if (start == std::string::npos) return "";
     size_t end = s.find_last_not_of(" \t\r\n");
     return s.substr(start, end - start + 1);
+}
+
+float clampFloat(float v, float lo, float hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
 void ensureParentDirs(const std::string& filePath) {
@@ -116,6 +158,26 @@ long getFileMtime(const std::string& path) {
     return 0;
 }
 
+void syncSlidersFromConfig() {
+    gShader.sliders[SLIDER_SHARPENING].value = clampFloat(
+        gShader.cfg.sharpenStrength,
+        gShader.sliders[SLIDER_SHARPENING].minVal,
+        gShader.sliders[SLIDER_SHARPENING].maxVal);
+    gShader.sliders[SLIDER_BLOOM].value = clampFloat(
+        gShader.cfg.bloomStrength,
+        gShader.sliders[SLIDER_BLOOM].minVal,
+        gShader.sliders[SLIDER_BLOOM].maxVal);
+    gShader.sliders[SLIDER_WATERWAVE].value = clampFloat(
+        gShader.cfg.waveStrength,
+        gShader.sliders[SLIDER_WATERWAVE].minVal,
+        gShader.sliders[SLIDER_WATERWAVE].maxVal);
+    if (gShader.cfg.activeSlider >= 0 && gShader.cfg.activeSlider < SLIDER_COUNT) {
+        gShader.selectedParam = gShader.cfg.activeSlider;
+    }
+}
+
+void setManualSliderValue(int id, float value, bool persist = true);
+
 void applyPresetInternal(int preset) {
     gShader.cfg.presetIndex = preset;
     if (preset == 1) {
@@ -147,6 +209,7 @@ void applyPresetInternal(int preset) {
         gShader.cfg.sharpenStrength = 0.40f;
         gShader.cfg.skipHudMask     = 1;
     }
+    syncSlidersFromConfig();
 }
 
 bool writeIniFile(const std::string& path) {
@@ -162,6 +225,7 @@ bool writeIniFile(const std::string& path) {
     std::fprintf(f, "[modernshaderV1]\n");
     std::fprintf(f, "Enabled=%d\n", gShader.cfg.enabled ? 1 : 0);
     std::fprintf(f, "MenuVisible=%d\n", gShader.cfg.menuVisible);
+    std::fprintf(f, "ActiveSlider=%d\n", gShader.cfg.activeSlider);
     std::fprintf(f, "SelectedParam=%d\n", gShader.cfg.selectedParam);
     std::fprintf(f, "PresetIndex=%d\n", gShader.cfg.presetIndex);
     std::fprintf(f, "AutoReloadSec=%d\n", gShader.cfg.autoReloadSec);
@@ -204,6 +268,12 @@ bool parseIniFile(const std::string& path) {
             gShader.cfg.enabled = (std::atoi(val.c_str()) != 0);
         } else if (key == "MenuVisible") {
             gShader.cfg.menuVisible = (std::atoi(val.c_str()) != 0) ? 1 : 0;
+        } else if (key == "ActiveSlider") {
+            int idx = std::atoi(val.c_str());
+            if (idx >= 0 && idx < SLIDER_COUNT) {
+                gShader.cfg.activeSlider = idx;
+                gShader.cfg.selectedParam = idx;
+            }
         } else if (key == "SelectedParam") {
             gShader.cfg.selectedParam = std::atoi(val.c_str());
         } else if (key == "PresetIndex") {
@@ -234,6 +304,7 @@ bool parseIniFile(const std::string& path) {
     }
 
     std::fclose(f);
+    syncSlidersFromConfig();
     gShader.activeConfigPath = path;
     gShader.lastIniMtime = getFileMtime(path);
     gShader.configLoaded = true;
@@ -259,6 +330,7 @@ bool loadOrCreateConfig() {
         }
     }
 
+    syncSlidersFromConfig();
     for (const auto& p : candidates) {
         if (writeIniFile(p)) {
             gShader.configLoaded = true;
@@ -283,10 +355,33 @@ void pollLiveConfigReload(float dt) {
     }
 }
 
+void setManualSliderValue(int id, float value, bool persist) {
+    if (id < 0 || id >= SLIDER_COUNT) return;
+    float clamped = clampFloat(value, gShader.sliders[id].minVal, gShader.sliders[id].maxVal);
+    gShader.sliders[id].value = clamped;
+
+    if (id == SLIDER_SHARPENING) {
+        gShader.cfg.sharpenStrength = clamped;
+    } else if (id == SLIDER_BLOOM) {
+        gShader.cfg.bloomStrength = clamped;
+    } else if (id == SLIDER_WATERWAVE) {
+        gShader.cfg.waveStrength = clamped;
+    }
+
+    if (persist) {
+        std::string target = gShader.activeConfigPath;
+        if (target.empty()) {
+            auto candidates = getCandidateConfigPaths();
+            if (!candidates.empty()) target = candidates[0];
+        }
+        writeIniFile(target);
+    }
+}
+
 float adjustParameterStep(int index, float delta) {
     switch (index) {
         case 0:
-            gShader.cfg.sharpenStrength = std::fmax(0.0f, std::fmin(2.0f, gShader.cfg.sharpenStrength + delta));
+            setManualSliderValue(SLIDER_SHARPENING, gShader.cfg.sharpenStrength + delta, false);
             return gShader.cfg.sharpenStrength;
         case 1:
             gShader.cfg.shadowStrength = std::fmax(0.0f, std::fmin(1.5f, gShader.cfg.shadowStrength + delta));
@@ -295,10 +390,10 @@ float adjustParameterStep(int index, float delta) {
             gShader.cfg.shadowSoftness = std::fmax(0.05f, std::fmin(1.0f, gShader.cfg.shadowSoftness + delta));
             return gShader.cfg.shadowSoftness;
         case 3:
-            gShader.cfg.bloomStrength = std::fmax(0.0f, std::fmin(2.0f, gShader.cfg.bloomStrength + delta));
+            setManualSliderValue(SLIDER_BLOOM, gShader.cfg.bloomStrength + delta, false);
             return gShader.cfg.bloomStrength;
         case 4:
-            gShader.cfg.waveStrength = std::fmax(0.0f, std::fmin(3.0f, gShader.cfg.waveStrength + delta));
+            setManualSliderValue(SLIDER_WATERWAVE, gShader.cfg.waveStrength + delta, false);
             return gShader.cfg.waveStrength;
         case 5:
             gShader.cfg.saturation = std::fmax(0.0f, std::fmin(2.5f, gShader.cfg.saturation + delta));
@@ -345,6 +440,212 @@ void logCurrentIngameControlState(const char* actionLabel) {
          gShader.cfg.waveStrength,
          gShader.cfg.saturation,
          gShader.cfg.contrast);
+}
+
+PanelRect getMenuBox(int sw, int sh) {
+    float fsw = (sw > 0) ? static_cast<float>(sw) : 1280.0f;
+    float fsh = (sh > 0) ? static_cast<float>(sh) : 720.0f;
+    float w = clampFloat(fsw * 0.44f, 340.0f, 560.0f);
+    float h = clampFloat(fsh * 0.34f, 190.0f, 270.0f);
+    float x = fsw * 0.03f;
+    float y = fsh * 0.14f;
+    return { x, y, w, h };
+}
+
+PanelRect getSliderTrackRect(const PanelRect& box, int index) {
+    float padX = box.w * 0.06f;
+    float trackW = box.w - padX * 2.0f;
+    float trackH = 14.0f;
+    float startY = box.y + 52.0f + static_cast<float>(index) * 54.0f;
+    return { box.x + padX, startY, trackW, trackH };
+}
+
+bool hitTestRect(float px, float py, const PanelRect& r) {
+    return (px >= r.x && px <= (r.x + r.w) && py >= r.y && py <= (r.y + r.h));
+}
+
+void applySliderTouch(float x, float y, bool isDown, bool isMove) {
+    if (gShader.cfg.menuVisible == 0) return;
+
+    int sw = (gShader.screenWidth > 0) ? gShader.screenWidth : 1280;
+    int sh = (gShader.screenHeight > 0) ? gShader.screenHeight : 720;
+    PanelRect box = getMenuBox(sw, sh);
+
+    if (isDown && !isMove) {
+        gShader.draggingSlider = false;
+        for (int i = 0; i < SLIDER_COUNT; ++i) {
+            PanelRect track = getSliderTrackRect(box, i);
+            PanelRect hitArea = { track.x - 10.0f, track.y - 16.0f, track.w + 20.0f, track.h + 32.0f };
+            if (hitTestRect(x, y, hitArea)) {
+                gShader.cfg.activeSlider = i;
+                gShader.cfg.selectedParam = i;
+                gShader.draggingSlider = true;
+                float ratio = clampFloat((x - track.x) / track.w, 0.0f, 1.0f);
+                float v = gShader.sliders[i].minVal + ratio * (gShader.sliders[i].maxVal - gShader.sliders[i].minVal);
+                setManualSliderValue(i, v, false);
+                return;
+            }
+        }
+    } else if (isMove && gShader.draggingSlider) {
+        int active = static_cast<int>(clampFloat(
+            static_cast<float>(gShader.cfg.activeSlider),
+            0.0f,
+            static_cast<float>(SLIDER_COUNT - 1)));
+        PanelRect track = getSliderTrackRect(box, active);
+        float ratio = clampFloat((x - track.x) / track.w, 0.0f, 1.0f);
+        float v = gShader.sliders[active].minVal + ratio * (gShader.sliders[active].maxVal - gShader.sliders[active].minVal);
+        setManualSliderValue(active, v, false);
+    } else if (!isDown) {
+        if (gShader.draggingSlider) {
+            gShader.draggingSlider = false;
+            std::string target = gShader.activeConfigPath;
+            if (target.empty()) {
+                auto candidates = getCandidateConfigPaths();
+                if (!candidates.empty()) target = candidates[0];
+            }
+            writeIniFile(target);
+        }
+    }
+}
+
+bool initOverlayRenderer() {
+    OverlayRenderer& r = gShader.overlay;
+    if (r.ready && r.program != 0 && r.vao != 0 && r.vbo != 0) return true;
+
+    static const char* kOverlayVs = R"GLSL(#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aLocalPos;
+uniform vec4 uRect;
+uniform vec2 uScreen;
+void main() {
+    vec2 px = uRect.xy + aLocalPos * uRect.zw;
+    vec2 ndc = vec2((px.x / uScreen.x) * 2.0 - 1.0, (px.y / uScreen.y) * 2.0 - 1.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
+}
+)GLSL";
+
+    static const char* kOverlayFs = R"GLSL(#version 300 es
+precision mediump float;
+uniform vec4 uColor;
+out vec4 fragColor;
+void main() {
+    fragColor = uColor;
+}
+)GLSL";
+
+    GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vs, 1, &kOverlayVs, nullptr);
+    glCompileShader(vs);
+
+    GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(fs, 1, &kOverlayFs, nullptr);
+    glCompileShader(fs);
+
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+
+    static const float kUnitQuad[] = {
+        0.0f, 0.0f,
+        1.0f, 0.0f,
+        0.0f, 1.0f,
+        0.0f, 1.0f,
+        1.0f, 0.0f,
+        1.0f, 1.0f
+    };
+
+    glGenVertexArrays(1, &r.vao);
+    glGenBuffers(1, &r.vbo);
+    glBindVertexArray(r.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, r.vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnitQuad), kUnitQuad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), reinterpret_cast<const void*>(0));
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+
+    r.program   = prog;
+    r.locRect   = glGetUniformLocation(prog, "uRect");
+    r.locScreen = glGetUniformLocation(prog, "uScreen");
+    r.locColor  = glGetUniformLocation(prog, "uColor");
+    r.ready     = (prog != 0 && r.vao != 0 && r.vbo != 0);
+    return r.ready;
+}
+
+void drawOverlayRect(const PanelRect& rect, float sw, float sh, float rCol, float gCol, float bCol, float aCol) {
+    OverlayRenderer& r = gShader.overlay;
+    if (!r.ready) return;
+    glUseProgram(r.program);
+    glUniform4f(r.locRect, rect.x, rect.y, rect.w, rect.h);
+    glUniform2f(r.locScreen, sw, sh);
+    glUniform4f(r.locColor, rCol, gCol, bCol, aCol);
+    glBindVertexArray(r.vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+}
+
+void renderSlidersOverlay(int width, int height) {
+    if (gShader.cfg.menuVisible == 0) return;
+    if (!initOverlayRenderer()) return;
+
+    int swInt = (width > 0) ? width : (gShader.screenWidth > 0 ? gShader.screenWidth : 1280);
+    int shInt = (height > 0) ? height : (gShader.screenHeight > 0 ? gShader.screenHeight : 720);
+    float sw = static_cast<float>(swInt);
+    float sh = static_cast<float>(shInt);
+
+    GLint prevProg = 0;
+    GLint prevVao  = 0;
+    GLboolean prevBlend = glIsEnabled(GL_BLEND);
+    GLboolean prevDepth = glIsEnabled(GL_DEPTH_TEST);
+
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (prevDepth) glDisable(GL_DEPTH_TEST);
+
+    PanelRect box = getMenuBox(swInt, shInt);
+    drawOverlayRect(box, sw, sh, 0.07f, 0.09f, 0.13f, 0.88f);
+    drawOverlayRect({ box.x, box.y + box.h - 28.0f, box.w, 28.0f }, sw, sh, 0.14f, 0.24f, 0.42f, 0.95f);
+
+    for (int i = 0; i < SLIDER_COUNT; ++i) {
+        PanelRect track = getSliderTrackRect(box, i);
+        bool selected = (gShader.cfg.activeSlider == i);
+
+        if (selected) {
+            drawOverlayRect({ track.x - 4.0f, track.y - 6.0f, track.w + 8.0f, track.h + 12.0f },
+                            sw, sh, 0.20f, 0.35f, 0.58f, 0.35f);
+        }
+
+        drawOverlayRect(track, sw, sh, 0.22f, 0.26f, 0.33f, 0.95f);
+
+        float span = gShader.sliders[i].maxVal - gShader.sliders[i].minVal;
+        float ratio = (span > 0.0001f) ? clampFloat((gShader.sliders[i].value - gShader.sliders[i].minVal) / span, 0.0f, 1.0f) : 0.0f;
+        float fillW = track.w * ratio;
+
+        if (i == SLIDER_SHARPENING) {
+            drawOverlayRect({ track.x, track.y, fillW, track.h }, sw, sh, 0.25f, 0.82f, 0.98f, 0.98f);
+        } else if (i == SLIDER_BLOOM) {
+            drawOverlayRect({ track.x, track.y, fillW, track.h }, sw, sh, 0.98f, 0.72f, 0.22f, 0.98f);
+        } else {
+            drawOverlayRect({ track.x, track.y, fillW, track.h }, sw, sh, 0.30f, 0.90f, 0.62f, 0.98f);
+        }
+
+        float knobW = 14.0f;
+        float knobH = track.h + 10.0f;
+        float knobX = clampFloat(track.x + fillW - knobW * 0.5f, track.x, track.x + track.w - knobW);
+        float knobY = track.y - 5.0f;
+        drawOverlayRect({ knobX, knobY, knobW, knobH }, sw, sh, 0.96f, 0.98f, 1.0f, 1.0f);
+    }
+
+    if (prevDepth) glEnable(GL_DEPTH_TEST);
+    if (!prevBlend) glDisable(GL_BLEND);
+    glBindVertexArray(static_cast<GLuint>(prevVao));
+    glUseProgram(static_cast<GLuint>(prevProg));
 }
 
 static const char* kVertexShaderSrc = R"GLSL(#version 300 es
@@ -673,7 +974,7 @@ bool initShaderPipeline() {
     gShader.locEnabled     = glGetUniformLocation(prog, "uEnabled");
 
     gShader.initialized = true;
-    LOGI("Shader bayangan dinamis + sharpening berhasil diinisialisasi (program=%u, vao=%u, vbo=%u)",
+    LOGI("Shader bayangan dinamis + sharpening + slider modernshaderV1 siap (program=%u, vao=%u, vbo=%u)",
          gShader.program, gShader.vao, gShader.vbo);
     return true;
 }
@@ -737,7 +1038,6 @@ void applyPostProcessOnCurrentFramebuffer(EGLDisplay dpy, EGLSurface surface) {
         loadOrCreateConfig();
     }
     pollLiveConfigReload(1.0f / 60.0f);
-    if (!gShader.cfg.enabled) return;
 
     EGLContext ctx = eglGetCurrentContext();
     if (dpy == EGL_NO_DISPLAY || surface == EGL_NO_SURFACE || ctx == EGL_NO_CONTEXT) {
@@ -751,6 +1051,9 @@ void applyPostProcessOnCurrentFramebuffer(EGLDisplay dpy, EGLSurface surface) {
         width <= 0 || height <= 0) {
         return;
     }
+
+    gShader.screenWidth = width;
+    gShader.screenHeight = height;
 
     if (!initShaderPipeline()) return;
     if (!ensureScreenTexture(width, height)) return;
@@ -770,14 +1073,18 @@ void applyPostProcessOnCurrentFramebuffer(EGLDisplay dpy, EGLSurface surface) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width, height);
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, gShader.screenTex);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+    if (gShader.cfg.enabled) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, gShader.screenTex);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
 
-    if (prevDepthTest) glDisable(GL_DEPTH_TEST);
-    if (prevBlend) glDisable(GL_BLEND);
+        if (prevDepthTest) glDisable(GL_DEPTH_TEST);
+        if (prevBlend) glDisable(GL_BLEND);
 
-    renderShaderPass(gShader.screenTex, 1.0f / 60.0f);
+        renderShaderPass(gShader.screenTex, 1.0f / 60.0f);
+    }
+
+    renderSlidersOverlay(width, height);
 
     if (prevDepthTest) glEnable(GL_DEPTH_TEST);
     if (prevBlend) glEnable(GL_BLEND);
@@ -874,7 +1181,7 @@ void installEglSwapBuffersHook() {
     }
 }
 
-}
+} // namespace
 
 extern "C" void modernshaderV1_SetConfigPath(const char* path) {
     if (path && path[0] != '\0') {
@@ -898,18 +1205,69 @@ extern "C" int modernshaderV1_SaveConfig() {
 
 extern "C" void modernshaderV1_ToggleMenu(int visible) {
     gShader.cfg.menuVisible = (visible != 0) ? 1 : 0;
+    if (gShader.cfg.menuVisible == 0) {
+        gShader.draggingSlider = false;
+    }
     logCurrentIngameControlState(gShader.cfg.menuVisible ? "Menu Dibuka" : "Menu Ditutup");
     modernshaderV1_SaveConfig();
 }
 
+extern "C" void modernshaderV1_MenuToggle() {
+    modernshaderV1_ToggleMenu(gShader.cfg.menuVisible == 0 ? 1 : 0);
+}
+
+extern "C" void modernshaderV1_SliderSelect(int id) {
+    if (id >= 0 && id < SLIDER_COUNT) {
+        gShader.cfg.activeSlider = id;
+        gShader.cfg.selectedParam = id;
+        logCurrentIngameControlState("Pilih Slider Manual");
+    }
+}
+
+extern "C" void modernshaderV1_SliderSet(int id, float value) {
+    if (id >= 0 && id < SLIDER_COUNT) {
+        gShader.cfg.activeSlider = id;
+        gShader.cfg.selectedParam = id;
+        setManualSliderValue(id, value, true);
+        logCurrentIngameControlState("Atur Slider Manual");
+    }
+}
+
+extern "C" void modernshaderV1_SliderStep(int id, float dir) {
+    if (id >= 0 && id < SLIDER_COUNT) {
+        gShader.cfg.activeSlider = id;
+        gShader.cfg.selectedParam = id;
+        float delta = gShader.sliders[id].stepVal * (dir >= 0.0f ? 1.0f : -1.0f);
+        setManualSliderValue(id, gShader.sliders[id].value + delta, true);
+        logCurrentIngameControlState("Geser Step Slider Manual");
+    }
+}
+
+extern "C" void modernshaderV1_Touch(float x, float y, int action) {
+    // action: 0 = down, 1 = move, 2 = up
+    if (action == 0) {
+        applySliderTouch(x, y, true, false);
+    } else if (action == 1) {
+        applySliderTouch(x, y, true, true);
+    } else {
+        applySliderTouch(x, y, false, false);
+    }
+}
+
 extern "C" void modernshaderV1_SelectNextParam() {
     gShader.cfg.selectedParam = (gShader.cfg.selectedParam + 1) % 9;
+    if (gShader.cfg.selectedParam < SLIDER_COUNT) {
+        gShader.cfg.activeSlider = gShader.cfg.selectedParam;
+    }
     logCurrentIngameControlState("Pilih Parameter Berikutnya");
     modernshaderV1_SaveConfig();
 }
 
 extern "C" void modernshaderV1_SelectPrevParam() {
     gShader.cfg.selectedParam = (gShader.cfg.selectedParam + 8) % 9;
+    if (gShader.cfg.selectedParam < SLIDER_COUNT) {
+        gShader.cfg.activeSlider = gShader.cfg.selectedParam;
+    }
     logCurrentIngameControlState("Pilih Parameter Sebelumnya");
     modernshaderV1_SaveConfig();
 }
@@ -922,7 +1280,7 @@ extern "C" float modernshaderV1_AdjustSelectedValue(float delta) {
 }
 
 extern "C" void modernshaderV1_SetSharpenStrength(float sharpen) {
-    gShader.cfg.sharpenStrength = std::fmax(0.0f, std::fmin(2.0f, sharpen));
+    setManualSliderValue(SLIDER_SHARPENING, sharpen, false);
     logCurrentIngameControlState("Set SharpenStrength");
     modernshaderV1_SaveConfig();
 }
@@ -933,6 +1291,7 @@ extern "C" void modernshaderV1_SetParams(float bloom, float wave, float sat, flo
     gShader.cfg.saturation    = sat;
     gShader.cfg.contrast      = contrast;
     gShader.cfg.skipHudMask   = (skipHud != 0) ? 1 : 0;
+    syncSlidersFromConfig();
     modernshaderV1_SaveConfig();
 }
 
@@ -968,7 +1327,7 @@ extern "C" void modernshaderV1_RenderFrame(unsigned int texId, float dt) {
 }
 
 extern "C" void OnModLoad() {
-    LOGI("OnModLoad: modernshaderV1 dimuat");
+    LOGI("OnModLoad: modernshaderV1 (bayangan dinamis + sharpening + slider) dimuat");
     loadOrCreateConfig();
     installEglSwapBuffersHook();
 }
