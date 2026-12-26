@@ -158,7 +158,7 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
         glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-        glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
         glBindTexture(GL_TEXTURE_2D, gTexture);
