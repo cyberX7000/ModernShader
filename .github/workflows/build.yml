@@ -12,8 +12,8 @@ jobs:
           ls -la mod
                   
                                         git clone --depth 1 https://github.com/AndroidModLoader/SAUtils.git sautils-src
-          find sautils-src -type f -iname "*sautils*"
-          find sautils-src -type f -iname "*sautils*" -exec cp {} mod/ \;
+                    find sautils-src -type f -iname "isautils.h"
+          find sautils-src -type f -iname "isautils.h" -exec cp {} mod/ \;
           ls -la mod
       - uses: nttld/setup-ndk@v1
         with:
