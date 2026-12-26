@@ -32,7 +32,7 @@ void OnSharpChanged(int nOld, int nNew, void* pData) { gSharpen = nNew / 100.0f;
 void ApplyPostFX();
 void OnRenderEffects(void* pData)
 {
-        //ApplyPostFX();
+        ApplyPostFX();
 }
 const char* kColorGradeGLSL = R"(
 vec3 ModernGrade(vec3 c) {
@@ -166,6 +166,7 @@ void ApplyPostFX()
         glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, w, h, 0);
                         glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
         glDisable(GL_DEPTH_TEST);
+                glDepthMask(GL_FALSE);
         glDisable(GL_BLEND);
         glDisable(GL_SCISSOR_TEST);
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -197,6 +198,7 @@ void ApplyPostFX()
         if (wasBlend) glEnable(GL_BLEND);
         if (wasScissor) glEnable(GL_SCISSOR_TEST);
         if (wasCull) glEnable(GL_CULL_FACE);
+                glDepthMask(GL_TRUE);
     }
     else if (gShaderFailed && w > 0 && h > 0)
     {
