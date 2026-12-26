@@ -64,7 +64,7 @@ ON_MOD_LOAD()
         sautils->AddSliderItem(SetType_Mods, "Contrast",   108, 0, 200, OnConChanged);
         sautils->AddSliderItem(SetType_Mods, "Brightness", 103, 0, 200, OnBriChanged);
         sautils->AddSliderItem(SetType_Mods, "Warmth",       4, -50, 50, OnWarChanged);
-                sautils->AddOnRenderListener(ROType_Effects, OnRenderEffects);
+                        sautils->AddOnRenderListener(ROfType_Effects, OnRenderEffects);
         logger->Info("SAUtils OK, sliders added");
     } else {
         logger->Error("SAUtils not found!");
