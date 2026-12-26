@@ -29,16 +29,10 @@ float gSharpen = 0.45f;
 void OnBloomChanged(int nOld, int nNew, void* pData) { gBloom = nNew / 100.0f; }
 void OnVigChanged(int nOld, int nNew, void* pData) { gVignette = nNew / 100.0f; }
 void OnSharpChanged(int nOld, int nNew, void* pData) { gSharpen = nNew / 100.0f; }
+void ApplyPostFX();
 void OnRenderEffects(void* pData)
 {
-    GLint vp[4];
-    glGetIntegerv(GL_VIEWPORT, vp);
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(vp[0], vp[1] + vp[3] - 200, 200, 200);
-    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glDisable(GL_SCISSOR_TEST);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        ApplyPostFX();
 }
 const char* kColorGradeGLSL = R"(
 vec3 ModernGrade(vec3 c) {
@@ -141,7 +135,7 @@ bool InitPostFX()
     return true;
 }
 
-unsigned int HookedSwapBuffers(void* dpy, void* surf)
+void ApplyPostFX()
 {
         
     GLint vp[4];
@@ -170,7 +164,7 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
         glBindTexture(GL_TEXTURE_2D, gTexture);
         glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, w, h, 0);
-                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                        glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_SCISSOR_TEST);
@@ -213,6 +207,10 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     }
+    
+}
+unsigned int HookedSwapBuffers(void* dpy, void* surf)
+{
     return origSwapBuffers(dpy, surf);
 }
 
