@@ -15,7 +15,8 @@ jobs:
                     find sautils-src -type f -iname "isautils.h"
           find sautils-src -type f -iname "isautils.h" -exec cp {} mod/ \;
           ls -la mod
-                    grep -n -A 5 -B 5 "RenderListener" mod/isautils.h || true
+                            grep -n -A 15 "eRenderOfType" mod/isautils.h || true
+          grep -n "SimpleDataFn" mod/isautils.h || true
       - uses: nttld/setup-ndk@v1
         with:
           ndk-version: r25c
