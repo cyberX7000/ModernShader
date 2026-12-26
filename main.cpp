@@ -49,6 +49,144 @@ vec3 ModernGrade(vec3 c) {
     return clamp(c, 0.0, 1.0);
 }
 )";
+typedef unsigned int (*SwapBuffersFn)(void* dpy, void* surf);
+SwapBuffersFn origSwapBuffers = nullptr;
+GLuint gProgram = 0;
+GLuint gTexture = 0;
+bool gShaderFailed = false;
+
+GLuint CompileShader(GLenum type, const char* src)
+{
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) { glDeleteShader(s); return 0; }
+    return s;
+}
+
+bool InitPostFX()
+{
+    const char* vsSrc =
+        "attribute vec2 aPos;\n"
+        "varying vec2 vUv;\n"
+        "void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+    const char* fsSrc =
+        "precision mediump float;\n"
+        "varying vec2 vUv;\n"
+        "uniform sampler2D uTex;\n"
+        "uniform vec2 uTexel;\n"
+        "uniform float uSat;\n"
+        "uniform float uCon;\n"
+        "uniform float uBri;\n"
+        "uniform float uWarm;\n"
+        "void main() {\n"
+        "  vec3 c = texture2D(uTex, vUv).rgb;\n"
+        "  vec3 blur = texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).rgb\n"
+        "            + texture2D(uTex, vUv - vec2(uTexel.x, 0.0)).rgb\n"
+        "            + texture2D(uTex, vUv + vec2(0.0, uTexel.y)).rgb\n"
+        "            + texture2D(uTex, vUv - vec2(0.0, uTexel.y)).rgb;\n"
+        "  blur *= 0.25;\n"
+        "  c += (c - blur) * 0.45;\n"
+        "  vec2 b = uTexel * 6.0;\n"
+        "  vec3 glow = texture2D(uTex, vUv + vec2(b.x, b.y)).rgb\n"
+        "            + texture2D(uTex, vUv + vec2(-b.x, b.y)).rgb\n"
+        "            + texture2D(uTex, vUv + vec2(b.x, -b.y)).rgb\n"
+        "            + texture2D(uTex, vUv + vec2(-b.x, -b.y)).rgb\n"
+        "            + texture2D(uTex, vUv + vec2(b.x * 2.0, 0.0)).rgb\n"
+        "            + texture2D(uTex, vUv + vec2(-b.x * 2.0, 0.0)).rgb\n"
+        "            + texture2D(uTex, vUv + vec2(0.0, b.y * 2.0)).rgb\n"
+        "            + texture2D(uTex, vUv + vec2(0.0, -b.y * 2.0)).rgb;\n"
+        "  glow *= 0.125;\n"
+        "  float lum = dot(glow, vec3(0.299, 0.587, 0.114));\n"
+        "  c += glow * smoothstep(0.55, 1.0, lum) * 0.55;\n"
+        "  c = (c - 0.5) * uCon + 0.5;\n"
+        "  c *= uBri;\n"
+        "  float gray = dot(c, vec3(0.299, 0.587, 0.114));\n"
+        "  c = mix(vec3(gray), c, uSat);\n"
+        "  c.r += uWarm;\n"
+        "  c.b -= uWarm * 0.7;\n"
+        "  float d = distance(vUv, vec2(0.5));\n"
+        "  c *= 1.0 - smoothstep(0.5, 0.95, d) * 0.35;\n"
+        "  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+        "}\n";
+    GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSrc);
+    GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) return false;
+    gProgram = glCreateProgram();
+    glAttachShader(gProgram, vs);
+    glAttachShader(gProgram, fs);
+    glLinkProgram(gProgram);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(gProgram, GL_LINK_STATUS, &ok);
+    if (!ok) return false;
+    glGenTextures(1, &gTexture);
+    glBindTexture(GL_TEXTURE_2D, gTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return true;
+}
+
+unsigned int HookedSwapBuffers(void* dpy, void* surf)
+{
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);
+    int w = vp[2];
+    int h = vp[3];
+    if (w > 0 && h > 0 && !gProgram && !gShaderFailed)
+    {
+        if (!InitPostFX()) gShaderFailed = true;
+    }
+    if (w > 0 && h > 0 && gProgram)
+    {
+        GLint prevProgram = 0, prevFbo = 0, prevTex = 0, prevActive = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+        glBindTexture(GL_TEXTURE_2D, gTexture);
+        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, w, h, 0);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_SCISSOR_TEST);
+        glViewport(0, 0, w, h);
+        glUseProgram(gProgram);
+        glUniform1i(glGetUniformLocation(gProgram, "uTex"), 0);
+        glUniform2f(glGetUniformLocation(gProgram, "uTexel"), 1.0f / w, 1.0f / h);
+        glUniform1f(glGetUniformLocation(gProgram, "uSat"), gSaturation);
+        glUniform1f(glGetUniformLocation(gProgram, "uCon"), gContrast);
+        glUniform1f(glGetUniformLocation(gProgram, "uBri"), gBrightness);
+        glUniform1f(glGetUniformLocation(gProgram, "uWarm"), gWarmth);
+        static const float verts[] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+        GLint aPos = glGetAttribLocation(gProgram, "aPos");
+        glEnableVertexAttribArray(aPos);
+        glVertexAttribPointer(aPos, 2, GL_FLOAT, GL_FALSE, 0, verts);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisableVertexAttribArray(aPos);
+        glBindTexture(GL_TEXTURE_2D, prevTex);
+        glActiveTexture(prevActive);
+        glUseProgram(prevProgram);
+        glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+        glViewport(vp[0], vp[1], vp[2], vp[3]);
+    }
+    else if (gShaderFailed && w > 0 && h > 0)
+    {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(w / 2 - 100, h / 2 - 100, 200, 200);
+        glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    }
+    return origSwapBuffers(dpy, surf);
+}
 
 ON_MOD_PRELOAD()
 {
@@ -60,11 +198,17 @@ ON_MOD_LOAD()
     logger->Info("ModernShader loaded - Poco X3 Pro preset");
         sautils = (ISAUtils*)GetInterface("SAUtils");
     if (sautils) {
-        sautils->AddSliderItem(SetType_Mods, "Saturation", 118, 0, 200, OnSatChanged);
+        sautils->AddSliderItem(SetType_Mods, "Saturation V2", 118, 0, 200, OnSatChanged);
         sautils->AddSliderItem(SetType_Mods, "Contrast",   108, 0, 200, OnConChanged);
         sautils->AddSliderItem(SetType_Mods, "Brightness", 103, 0, 200, OnBriChanged);
         sautils->AddSliderItem(SetType_Mods, "Warmth",       4, -50, 50, OnWarChanged);
-                                sautils->AddOnRenderListener(ROfType_Hud, OnRenderEffects);
+                                        void* egl = aml->GetLibHandle("libEGL.so");
+        void* swapSym = egl ? aml->GetSym(egl, "eglSwapBuffers") : nullptr;
+        if (swapSym && aml->Hook(egl, swapSym, (void**)&origSwapBuffers)) {
+            logger->Info("eglSwapBuffers hooked OK");
+        } else {
+            logger->Error("Failed to hook eglSwapBuffers!");
+        }
         logger->Info("SAUtils OK, sliders added");
     } else {
         logger->Error("SAUtils not found!");
