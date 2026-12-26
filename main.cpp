@@ -163,7 +163,7 @@ void ApplyPostFX()
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
         glBindTexture(GL_TEXTURE_2D, gTexture);
-        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, w, h, 0);
+        glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, w, h, 0);
                         glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
         glDisable(GL_DEPTH_TEST);
                 glDepthMask(GL_FALSE);
