@@ -11,7 +11,10 @@ jobs:
           cp -r aml-src/template_of_mod/mod ./mod
           ls -la mod
                   
-                              curl -s "https://api.github.com/users/AndroidModLoader/repos?per_page=100" | grep '"name"'
+                                        git clone --depth 1 https://github.com/AndroidModLoader/SAUtils.git sautils-src
+          find sautils-src -type f -iname "*sautils*"
+          find sautils-src -type f -iname "*sautils*" -exec cp {} mod/ \;
+          ls -la mod
       - uses: nttld/setup-ndk@v1
         with:
           ndk-version: r25c
