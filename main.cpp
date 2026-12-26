@@ -172,7 +172,7 @@ void syncSlidersFromConfig() {
         gShader.sliders[SLIDER_WATERWAVE].minVal,
         gShader.sliders[SLIDER_WATERWAVE].maxVal);
     if (gShader.cfg.activeSlider >= 0 && gShader.cfg.activeSlider < SLIDER_COUNT) {
-        gShader.selectedParam = gShader.cfg.activeSlider;
+        gShader.cfg.selectedParam = gShader.cfg.activeSlider;
     }
 }
 
@@ -472,21 +472,21 @@ void applySliderTouch(float x, float y, bool isDown, bool isMove) {
     PanelRect box = getMenuBox(sw, sh);
 
     if (isDown && !isMove) {
-        gShader.draggingSlider = false;
+        gShader.cfg.draggingSlider = false;
         for (int i = 0; i < SLIDER_COUNT; ++i) {
             PanelRect track = getSliderTrackRect(box, i);
             PanelRect hitArea = { track.x - 10.0f, track.y - 16.0f, track.w + 20.0f, track.h + 32.0f };
             if (hitTestRect(x, y, hitArea)) {
                 gShader.cfg.activeSlider = i;
                 gShader.cfg.selectedParam = i;
-                gShader.draggingSlider = true;
+                gShader.cfg.draggingSlider = true;
                 float ratio = clampFloat((x - track.x) / track.w, 0.0f, 1.0f);
                 float v = gShader.sliders[i].minVal + ratio * (gShader.sliders[i].maxVal - gShader.sliders[i].minVal);
                 setManualSliderValue(i, v, false);
                 return;
             }
         }
-    } else if (isMove && gShader.draggingSlider) {
+    } else if (isMove && gShader.cfg.draggingSlider) {
         int active = static_cast<int>(clampFloat(
             static_cast<float>(gShader.cfg.activeSlider),
             0.0f,
@@ -496,8 +496,8 @@ void applySliderTouch(float x, float y, bool isDown, bool isMove) {
         float v = gShader.sliders[active].minVal + ratio * (gShader.sliders[active].maxVal - gShader.sliders[active].minVal);
         setManualSliderValue(active, v, false);
     } else if (!isDown) {
-        if (gShader.draggingSlider) {
-            gShader.draggingSlider = false;
+        if (gShader.cfg.draggingSlider) {
+            gShader.cfg.draggingSlider = false;
             std::string target = gShader.activeConfigPath;
             if (target.empty()) {
                 auto candidates = getCandidateConfigPaths();
@@ -1206,7 +1206,7 @@ extern "C" int modernshaderV1_SaveConfig() {
 extern "C" void modernshaderV1_ToggleMenu(int visible) {
     gShader.cfg.menuVisible = (visible != 0) ? 1 : 0;
     if (gShader.cfg.menuVisible == 0) {
-        gShader.draggingSlider = false;
+        gShader.cfg.draggingSlider = false;
     }
     logCurrentIngameControlState(gShader.cfg.menuVisible ? "Menu Dibuka" : "Menu Ditutup");
     modernshaderV1_SaveConfig();
