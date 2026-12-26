@@ -203,8 +203,8 @@ ON_MOD_LOAD()
         sautils->AddSliderItem(SetType_Mods, "Brightness", 103, 0, 200, OnBriChanged);
         sautils->AddSliderItem(SetType_Mods, "Warmth",       4, -50, 50, OnWarChanged);
                                         void* egl = aml->GetLibHandle("libEGL.so");
-        void* swapSym = egl ? aml->GetSym(egl, "eglSwapBuffers") : nullptr;
-        if (swapSym && aml->Hook(egl, swapSym, (void**)&origSwapBuffers)) {
+                uintptr_t swapSym = egl ? aml->GetSym(egl, "eglSwapBuffers") : 0;
+                if (swapSym && aml->Hook(egl, (void*)swapSym, (void**)&origSwapBuffers)) {
             logger->Info("eglSwapBuffers hooked OK");
         } else {
             logger->Error("Failed to hook eglSwapBuffers!");
