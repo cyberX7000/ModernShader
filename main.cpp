@@ -14,20 +14,24 @@ BEGIN_DEPLIST()
     ADD_DEPENDENCY_VER(net.rusjj.aml, 1.4.0)
 END_DEPLIST()
 
-float gSaturation = 1.18f, gContrast = 1.08f, gBrightness = 1.03f;
-float gWarmth = 0.04f, gBloom = 0.55f, gVignette = 0.35f, gSharpen = 0.45f;
+float gSaturation = 1.18f, gContrast = 1.08f, gBrightness = 1.04f;
+float gWarmth = 0.04f, gBloom = 0.35f, gVignette = 0.25f, gSharpen = 0.30f;
 ISAUtils* sautils = nullptr;
 
-void OnSatChanged(int, int n, void*) { gSaturation = n / 100.0f; }
-void OnConChanged(int, int n, void*) { gContrast   = n / 100.0f; }
-void OnBriChanged(int, int n, void*) { gBrightness = n / 100.0f; }
-void OnWarChanged(int, int n, void*) { gWarmth     = n / 100.0f; }
+void OnSatChanged(int, int n, void*) { gSaturation = n / 50.0f; }
+void OnConChanged(int, int n, void*) { gContrast   = n / 50.0f; }
+void OnBriChanged(int, int n, void*) { gBrightness = n / 50.0f; }
+void OnWarChanged(int, int n, void*) { gWarmth     = (n - 50) / 100.0f; }
 void OnBloomChanged(int, int n, void*) { gBloom    = n / 100.0f; }
 void OnVigChanged(int, int n, void*) { gVignette   = n / 100.0f; }
 void OnSharpChanged(int, int n, void*) { gSharpen  = n / 100.0f; }
 
 typedef unsigned int (*SwapBuffersFn)(void* dpy, void* surf);
 SwapBuffersFn origSwapBuffers = nullptr;
+typedef void (*HudDrawFn)();
+HudDrawFn origHudDraw = nullptr;
+bool gHudHooked = false;
+int gSurfW = 0, gSurfH = 0;
 GLuint gProgram = 0, gTexture = 0;
 bool gShaderFailed = false;
 EGLContext gCtx = EGL_NO_CONTEXT;
@@ -75,7 +79,7 @@ bool InitPostFX()
         "            + texture2D(uTex, vUv + vec2(0.0, -b.y * 2.0)).rgb;\n"
         "  glow *= 0.125;\n"
         "  float lum = dot(glow, vec3(0.299, 0.587, 0.114));\n"
-        "  c += glow * smoothstep(0.55, 1.0, lum) * uBloom;\n"
+        "  c += glow * smoothstep(0.65, 1.0, lum) * uBloom;\n"
         "  c = (c - 0.5) * uCon + 0.5;\n"
         "  c *= uBri;\n"
         "  float gray = dot(c, vec3(0.299, 0.587, 0.114));\n"
@@ -201,12 +205,22 @@ void ApplyPostFX(int w, int h)
     if (wasCull) glEnable(GL_CULL_FACE);
 }
 
+void HookedHudDraw()
+{
+    if (gSurfW > 0 && gSurfH > 0)
+        ApplyPostFX(gSurfW, gSurfH);
+    origHudDraw();
+}
+
 unsigned int HookedSwapBuffers(void* dpy, void* surf)
 {
     EGLint w = 0, h = 0;
     if (eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_WIDTH, &w) &&
-        eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_HEIGHT, &h))
-        ApplyPostFX(w, h);
+        eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_HEIGHT, &h)) {
+        gSurfW = w; gSurfH = h;
+        if (!gHudHooked)
+            ApplyPostFX(w, h);
+    }
     return origSwapBuffers(dpy, surf);
 }
 
@@ -220,16 +234,24 @@ ON_MOD_LOAD()
     logger->Info("ModernShader loaded - Poco X3 Pro preset");
     sautils = (ISAUtils*)GetInterface("SAUtils");
     if (sautils) {
-        sautils->AddSliderItem(SetType_Mods, "Saturation V3", 118, 0, 200, OnSatChanged);
-        sautils->AddSliderItem(SetType_Mods, "Contrast",   108, 0, 200, OnConChanged);
-        sautils->AddSliderItem(SetType_Mods, "Brightness", 103, 0, 200, OnBriChanged);
-        sautils->AddSliderItem(SetType_Mods, "Warmth",       4, -50, 50, OnWarChanged);
-        sautils->AddSliderItem(SetType_Mods, "Bloom",    55, 0, 150, OnBloomChanged);
-        sautils->AddSliderItem(SetType_Mods, "Vignette", 35, 0, 100, OnVigChanged);
-        sautils->AddSliderItem(SetType_Mods, "Sharpen",  45, 0, 150, OnSharpChanged);
+        sautils->AddSliderItem(SetType_Mods, "Saturation V4", 59, 0, 100, OnSatChanged);
+        sautils->AddSliderItem(SetType_Mods, "Contrast V2",   54, 0, 100, OnConChanged);
+        sautils->AddSliderItem(SetType_Mods, "Brightness V2", 52, 0, 100, OnBriChanged);
+        sautils->AddSliderItem(SetType_Mods, "Warmth V2",     54, 0, 100, OnWarChanged);
+        sautils->AddSliderItem(SetType_Mods, "Bloom V2",      35, 0, 100, OnBloomChanged);
+        sautils->AddSliderItem(SetType_Mods, "Vignette V2",   25, 0, 100, OnVigChanged);
+        sautils->AddSliderItem(SetType_Mods, "Sharpen V2",    30, 0, 100, OnSharpChanged);
         logger->Info("SAUtils OK, sliders added");
     } else {
         logger->Error("SAUtils not found!");
+    }
+    void* game = aml->GetLibHandle("libGTASA.so");
+    uintptr_t hudSym = game ? aml->GetSym(game, "_ZN4CHud4DrawEv") : 0;
+    if (hudSym && aml->Hook((void*)hudSym, (void*)HookedHudDraw, (void**)&origHudDraw)) {
+        gHudHooked = true;
+        logger->Info("CHud::Draw hooked OK, HUD/menu aman");
+    } else {
+        logger->Error("CHud::Draw gagal di-hook, fallback mode lama");
     }
     void* egl = aml->GetLibHandle("libEGL.so");
     uintptr_t swapSym = egl ? aml->GetSym(egl, "eglSwapBuffers") : 0;
