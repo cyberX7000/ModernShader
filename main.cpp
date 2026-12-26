@@ -1,9 +1,12 @@
-// main.cpp - Full replacement template untuk ModernShader (AML 2.10 64-bit / arm64-v8a)
+// main.cpp - ModernShader (AML 2.10 64-bit / arm64-v8a) dengan INI Config
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 #ifndef LOG_TAG
 #define LOG_TAG "ModernShaderAML"
@@ -19,8 +22,8 @@
 namespace {
 
 struct ShaderConfig {
-    float bloomStrength = 0.25f;   // 0.0 - 1.0 (sesuai slider bloom)
-    float waveStrength  = 1.00f;   // 0.0 - 2.0 (intensitas riak/gelombang)
+    float bloomStrength = 0.25f;   // 0.0 - 1.0
+    float waveStrength  = 1.00f;   // 0.0 - 2.0
     float saturation    = 1.12f;   // 1.0 = normal, >1.0 lebih hidup
     float contrast      = 1.06f;   // 1.0 = normal
     int   skipHudMask   = 1;       // 1 = cegah shading masuk ke area HUD utama
@@ -42,9 +45,86 @@ struct ShaderState {
     float  timeSec        = 0.0f;
     bool   initialized    = false;
     ShaderConfig cfg;
+    std::string configPath = "/sdcard/Android/data/com.rockstargames.gtasa/files/configs/ModernShader.ini";
 };
 
 ShaderState gShader;
+
+// Helper trim spasi untuk parsing INI
+std::string trimStr(const std::string& s) {
+    size_t start = s.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return "";
+    size_t end = s.find_last_not_of(" \t\r\n");
+    return s.substr(start, end - start + 1);
+}
+
+bool saveConfigToIni(const char* path) {
+    if (!path || path[0] == '\0') return false;
+    FILE* f = std::fopen(path, "w");
+    if (!f) {
+        LOGE("Gagal membuka file config untuk ditulis: %s", path);
+        return false;
+    }
+
+    std::fprintf(f, "[ModernShader]\n");
+    std::fprintf(f, "Enabled=%d\n", gShader.cfg.enabled ? 1 : 0);
+    std::fprintf(f, "BloomStrength=%.3f\n", gShader.cfg.bloomStrength);
+    std::fprintf(f, "WaveStrength=%.3f\n", gShader.cfg.waveStrength);
+    std::fprintf(f, "Saturation=%.3f\n", gShader.cfg.saturation);
+    std::fprintf(f, "Contrast=%.3f\n", gShader.cfg.contrast);
+    std::fprintf(f, "SkipHudMask=%d\n", gShader.cfg.skipHudMask);
+    std::fclose(f);
+
+    LOGI("Config disimpan ke: %s", path);
+    return true;
+}
+
+bool loadConfigFromIni(const char* path) {
+    if (!path || path[0] == '\0') return false;
+    FILE* f = std::fopen(path, "r");
+    if (!f) {
+        LOGI("File config belum ada (%s), membuat default...", path);
+        return saveConfigToIni(path);
+    }
+
+    char lineBuf[256];
+    while (std::fgets(lineBuf, sizeof(lineBuf), f)) {
+        std::string line = trimStr(lineBuf);
+        if (line.empty() || line[0] == ';' || line[0] == '#' || line[0] == '[') {
+            continue;
+        }
+
+        size_t eqPos = line.find('=');
+        if (eqPos == std::string::npos) continue;
+
+        std::string key = trimStr(line.substr(0, eqPos));
+        std::string val = trimStr(line.substr(eqPos + 1));
+
+        if (key == "Enabled") {
+            gShader.cfg.enabled = (std::atoi(val.c_str()) != 0);
+        } else if (key == "BloomStrength") {
+            gShader.cfg.bloomStrength = std::strtof(val.c_str(), nullptr);
+        } else if (key == "WaveStrength") {
+            gShader.cfg.waveStrength = std::strtof(val.c_str(), nullptr);
+        } else if (key == "Saturation") {
+            gShader.cfg.saturation = std::strtof(val.c_str(), nullptr);
+        } else if (key == "Contrast") {
+            gShader.cfg.contrast = std::strtof(val.c_str(), nullptr);
+        } else if (key == "SkipHudMask") {
+            gShader.cfg.skipHudMask = (std::atoi(val.c_str()) != 0) ? 1 : 0;
+        }
+    }
+
+    std::fclose(f);
+    LOGI("Config dimuat: Enabled=%d Bloom=%.2f Wave=%.2f Sat=%.2f Contrast=%.2f SkipHud=%d",
+         gShader.cfg.enabled ? 1 : 0,
+         gShader.cfg.bloomStrength,
+         gShader.cfg.waveStrength,
+         gShader.cfg.saturation,
+         gShader.cfg.contrast,
+         gShader.cfg.skipHudMask);
+    return true;
+}
 
 // Vertex Shader (GLSL ES 3.00)
 static const char* kVertexShaderSrc = R"GLSL(#version 300 es
@@ -78,15 +158,12 @@ uniform int uSkipHudMask;
 uniform int uEnabled;
 
 bool isHudRegion(vec2 uv) {
-    // Area pojok kiri atas (Radar/Minimap)
     bool topLeftHud = (uv.x < 0.25 && uv.y > 0.70);
-    // Area pojok kanan atas (Jam, uang, health/armor, ikon senjata)
     bool topRightHud = (uv.x > 0.70 && uv.y > 0.70);
     return (topLeftHud || topRightHud);
 }
 
 vec3 applyVisualEnhancement(vec2 uv) {
-    // Gelombang/riak halus berbasis waktu
     float w1 = sin((uv.x + uv.y) * 80.0 + uTime * 2.5);
     float w2 = sin(uv.y * 260.0 - uTime * 3.0 + uv.x * 80.0);
     float waveOffset = (w1 * 0.5 + w2 * 0.5) * 0.0012 * uWaveStrength;
@@ -94,18 +171,14 @@ vec3 applyVisualEnhancement(vec2 uv) {
     vec2 sampleUv = clamp(uv + vec2(waveOffset, waveOffset * 0.65), 0.001, 0.999);
     vec3 col = texture(uScreenTex, sampleUv).rgb;
 
-    // Vibrance / saturasi terkontrol
     float luma = dot(col, vec3(0.299, 0.587, 0.114));
     col = mix(vec3(luma), col, uSaturation);
 
-    // Kontras halus
     col = (col - 0.5) * uContrast + 0.5;
 
-    // Soft bloom ringan pada area terang
     vec3 bright = max(col - vec3(0.76), vec3(0.0));
     col += bright * (0.35 * uBloomStrength);
 
-    // Soft tone mapping agar highlight tidak pecah/clipping
     col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
 
     return clamp(col, 0.0, 1.0);
@@ -161,7 +234,6 @@ bool initQuadBuffers() {
         return true;
     }
 
-    // Fullscreen quad: x, y, u, v (6 vertex = 2 segitiga)
     static const float kQuadVerts[] = {
         -1.0f, -1.0f, 0.0f, 0.0f,
          1.0f, -1.0f, 1.0f, 0.0f,
@@ -277,7 +349,6 @@ bool initShaderPipeline() {
     return true;
 }
 
-// Panggil fungsi ini saat frame render berjalan dengan texture layar/FBO aktif
 void renderShaderPass(GLuint sourceTextureId, float deltaTimeSec) {
     if (!gShader.cfg.enabled) return;
     if (!gShader.initialized && !initShaderPipeline()) return;
@@ -321,16 +392,32 @@ void renderShaderPass(GLuint sourceTextureId, float deltaTimeSec) {
 } // namespace
 
 // API opsional agar bisa dipanggil dari menu/config mod
+extern "C" void ModernShader_SetConfigPath(const char* path) {
+    if (path && path[0] != '\0') {
+        gShader.configPath = path;
+    }
+}
+
+extern "C" int ModernShader_LoadConfig() {
+    return loadConfigFromIni(gShader.configPath.c_str()) ? 1 : 0;
+}
+
+extern "C" int ModernShader_SaveConfig() {
+    return saveConfigToIni(gShader.configPath.c_str()) ? 1 : 0;
+}
+
 extern "C" void ModernShader_SetParams(float bloom, float wave, float sat, float contrast, int skipHud) {
     gShader.cfg.bloomStrength = bloom;
     gShader.cfg.waveStrength  = wave;
     gShader.cfg.saturation    = sat;
     gShader.cfg.contrast      = contrast;
-    gShader.cfg.skipHudMask   = skipHud;
+    gShader.cfg.skipHudMask   = (skipHud != 0) ? 1 : 0;
+    saveConfigToIni(gShader.configPath.c_str());
 }
 
 extern "C" void ModernShader_SetEnabled(int enabled) {
     gShader.cfg.enabled = (enabled != 0);
+    saveConfigToIni(gShader.configPath.c_str());
 }
 
 extern "C" void ModernShader_RenderFrame(unsigned int texId, float dt) {
@@ -340,6 +427,5 @@ extern "C" void ModernShader_RenderFrame(unsigned int texId, float dt) {
 // Entry point standar mod AML
 extern "C" void OnModLoad() {
     LOGI("OnModLoad: ModernShader AML 64-bit dimuat");
-    // Jika ingin inisialisasi awal saat konteks GL sudah siap,
-    // panggil initShaderPipeline() di hook render frame utama game.
+    loadConfigFromIni(gShader.configPath.c_str());
 }
