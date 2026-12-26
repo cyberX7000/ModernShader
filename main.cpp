@@ -213,10 +213,7 @@ void ApplyPostFX()
 }
 unsigned int HookedSwapBuffers(void* dpy, void* surf)
 {
-        GLint vp[4];
-    glGetIntegerv(GL_VIEWPORT, vp);
-    gScreenW = vp[2];
-    gScreenH = vp[3];
+        
     ApplyPostFX();
     return origSwapBuffers(dpy, surf);
 }
