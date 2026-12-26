@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <ctime>
 
-MYMODCFG(net.bro.modernshader, Modern Shader, 1.0, Bro)
+MYMODCFG(net.bro.modernshader, ModernShadersV1, 1.0, Bro)
 NEEDGAME(com.rockstargames.gtasa)
 
 BEGIN_DEPLIST()
@@ -352,7 +352,7 @@ bool HookSym(void* game, const char* sym,
 
 ON_MOD_PRELOAD()
 {
-    logger->SetTag("ModernShader");
+    logger->SetTag("ModernShadersV1");
 }
 
 ON_MOD_LOAD()
@@ -361,15 +361,15 @@ ON_MOD_LOAD()
     sautils = (ISAUtils*)GetInterface("SAUtils");
     if (sautils) {
         sautils->AddSliderItem(SetType_Mods,
-            "Bloom", 25, 0, 200, OnBloom);
-        sautils->AddSliderItem(SetType_Mods,
-            "Water Wave", 100, 0, 300, OnWave);
-        sautils->AddSliderItem(SetType_Mods,
-            "Sharpening", 40, 0, 200, OnSharp);
-        sautils->AddSliderItem(SetType_Mods,
-            "Saturation", 112, 0, 200, OnSat);
-        sautils->AddSliderItem(SetType_Mods,
-            "Contrast", 106, 0, 200, OnContrast);
+    "ModernShadersV1 Bloom", 25, 0, 200, OnBloom);
+sautils->AddSliderItem(SetType_Mods,
+    "ModernShadersV1 Water Wave", 100, 0, 300, OnWave);
+sautils->AddSliderItem(SetType_Mods,
+    "ModernShadersV1 Sharpening", 40, 0, 200, OnSharp);
+sautils->AddSliderItem(SetType_Mods,
+    "ModernShadersV1 Saturation", 112, 0, 200, OnSat);
+sautils->AddSliderItem(SetType_Mods,
+    "ModernShadersV1 Contrast", 106, 0, 200, OnContrast);
         logger->Info("SAUtils OK");
     } else {
         logger->Error("SAUtils not found!");
