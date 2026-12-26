@@ -158,7 +158,14 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
         glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                GLint prevArrayBuf = 0, prevElemBuf = 0;
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuf);
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prevElemBuf);
+        GLboolean wasDepth = glIsEnabled(GL_DEPTH_TEST);
+        GLboolean wasBlend = glIsEnabled(GL_BLEND);
+        GLboolean wasScissor = glIsEnabled(GL_SCISSOR_TEST);
+        GLboolean wasCull = glIsEnabled(GL_CULL_FACE);
+        glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
         glBindTexture(GL_TEXTURE_2D, gTexture);
@@ -167,6 +174,7 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_SCISSOR_TEST);
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glViewport(0, 0, w, h);
         glUseProgram(gProgram);
         glUniform1i(glGetUniformLocation(gProgram, "uTex"), 0);
@@ -189,6 +197,12 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
         glUseProgram(prevProgram);
         glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
         glViewport(vp[0], vp[1], vp[2], vp[3]);
+                glBindBuffer(GL_ARRAY_BUFFER, prevArrayBuf);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevElemBuf);
+        if (wasDepth) glEnable(GL_DEPTH_TEST);
+        if (wasBlend) glEnable(GL_BLEND);
+        if (wasScissor) glEnable(GL_SCISSOR_TEST);
+        if (wasCull) glEnable(GL_CULL_FACE);
     }
     else if (gShaderFailed && w > 0 && h > 0)
     {
