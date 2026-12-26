@@ -38,6 +38,7 @@ struct ShaderState {
     GLint  locSaturation  = -1;
     GLint  locContrast    = -1;
     GLint  locSkipHudMask = -1;
+    GLint  locEnabled     = -1;
     float  timeSec        = 0.0f;
     bool   initialized    = false;
     ShaderConfig cfg;
@@ -74,6 +75,7 @@ uniform float uWaveStrength;
 uniform float uSaturation;
 uniform float uContrast;
 uniform int uSkipHudMask;
+uniform int uEnabled;
 
 bool isHudRegion(vec2 uv) {
     // Area pojok kiri atas (Radar/Minimap)
@@ -83,8 +85,8 @@ bool isHudRegion(vec2 uv) {
     return (topLeftHud || topRightHud);
 }
 
-vec3 applyVisualEnhancement(vec3 baseCol, vec2 uv) {
-    // Gelombang/riak halus berbasis waktu (tanpa sintaks terpotong)
+vec3 applyVisualEnhancement(vec2 uv) {
+    // Gelombang/riak halus berbasis waktu
     float w1 = sin((uv.x + uv.y) * 80.0 + uTime * 2.5);
     float w2 = sin(uv.y * 260.0 - uTime * 3.0 + uv.x * 80.0);
     float waveOffset = (w1 * 0.5 + w2 * 0.5) * 0.0012 * uWaveStrength;
@@ -112,12 +114,17 @@ vec3 applyVisualEnhancement(vec3 baseCol, vec2 uv) {
 void main() {
     vec3 rawColor = texture(uScreenTex, vTexCoord).rgb;
 
+    if (uEnabled == 0) {
+        fragColor = vec4(rawColor, 1.0);
+        return;
+    }
+
     if (uSkipHudMask == 1 && isHudRegion(vTexCoord)) {
         fragColor = vec4(rawColor, 1.0);
         return;
     }
 
-    vec3 enhanced = applyVisualEnhancement(rawColor, vTexCoord);
+    vec3 enhanced = applyVisualEnhancement(vTexCoord);
     fragColor = vec4(enhanced, 1.0);
 }
 )GLSL";
@@ -150,7 +157,11 @@ GLuint compileStage(GLenum type, const char* src) {
 }
 
 bool initQuadBuffers() {
-    // Fullscreen quad: x, y, u, v
+    if (gShader.vao != 0 && gShader.vbo != 0) {
+        return true;
+    }
+
+    // Fullscreen quad: x, y, u, v (6 vertex = 2 segitiga)
     static const float kQuadVerts[] = {
         -1.0f, -1.0f, 0.0f, 0.0f,
          1.0f, -1.0f, 1.0f, 0.0f,
@@ -161,26 +172,46 @@ bool initQuadBuffers() {
          1.0f,  1.0f, 1.0f, 1.0f
     };
 
+    GLint prevVao = 0;
+    GLint prevVbo = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevVbo);
+
     glGenVertexArrays(1, &gShader.vao);
     glGenBuffers(1, &gShader.vbo);
+
+    if (gShader.vao == 0 || gShader.vbo == 0) {
+        if (gShader.vao != 0) {
+            glDeleteVertexArrays(1, &gShader.vao);
+            gShader.vao = 0;
+        }
+        if (gShader.vbo != 0) {
+            glDeleteBuffers(1, &gShader.vbo);
+            gShader.vbo = 0;
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevVbo));
+        glBindVertexArray(static_cast<GLuint>(prevVao));
+        LOGE("Gagal membuat VAO/VBO untuk fullscreen quad");
+        return false;
+    }
 
     glBindVertexArray(gShader.vao);
     glBindBuffer(GL_ARRAY_BUFFER, gShader.vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(kQuadVerts), kQuadVerts, GL_STATIC_DRAW);
 
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<const void*>(0));
 
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<const void*>(2 * sizeof(float)));
 
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevVbo));
+    glBindVertexArray(static_cast<GLuint>(prevVao));
     return true;
 }
 
 bool initShaderPipeline() {
-    if (gShader.initialized && gShader.program != 0) {
+    if (gShader.initialized && gShader.program != 0 && gShader.vao != 0 && gShader.vbo != 0) {
         return true;
     }
 
@@ -207,6 +238,8 @@ bool initShaderPipeline() {
 
     GLint linked = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+    glDetachShader(prog, vs);
+    glDetachShader(prog, fs);
     glDeleteShader(vs);
     glDeleteShader(fs);
 
@@ -223,6 +256,11 @@ bool initShaderPipeline() {
         return false;
     }
 
+    if (!initQuadBuffers()) {
+        glDeleteProgram(prog);
+        return false;
+    }
+
     gShader.program        = prog;
     gShader.locScreenTex   = glGetUniformLocation(prog, "uScreenTex");
     gShader.locTime        = glGetUniformLocation(prog, "uTime");
@@ -231,10 +269,11 @@ bool initShaderPipeline() {
     gShader.locSaturation  = glGetUniformLocation(prog, "uSaturation");
     gShader.locContrast    = glGetUniformLocation(prog, "uContrast");
     gShader.locSkipHudMask = glGetUniformLocation(prog, "uSkipHudMask");
+    gShader.locEnabled     = glGetUniformLocation(prog, "uEnabled");
 
-    initQuadBuffers();
     gShader.initialized = true;
-    LOGI("ModernShader berhasil diinisialisasi (program=%u)", gShader.program);
+    LOGI("ModernShader berhasil diinisialisasi (program=%u, vao=%u, vbo=%u)",
+         gShader.program, gShader.vao, gShader.vbo);
     return true;
 }
 
@@ -242,12 +281,19 @@ bool initShaderPipeline() {
 void renderShaderPass(GLuint sourceTextureId, float deltaTimeSec) {
     if (!gShader.cfg.enabled) return;
     if (!gShader.initialized && !initShaderPipeline()) return;
-    if (gShader.program == 0 || sourceTextureId == 0) return;
+    if (gShader.program == 0 || gShader.vao == 0 || sourceTextureId == 0) return;
 
     gShader.timeSec += (deltaTimeSec > 0.0f && deltaTimeSec < 0.25f) ? deltaTimeSec : (1.0f / 60.0f);
 
     GLint prevProgram = 0;
+    GLint prevActiveTex = 0;
+    GLint prevTex2D = 0;
+    GLint prevVao = 0;
+
     glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
 
     glUseProgram(gShader.program);
 
@@ -261,12 +307,14 @@ void renderShaderPass(GLuint sourceTextureId, float deltaTimeSec) {
     if (gShader.locSaturation  >= 0) glUniform1f(gShader.locSaturation, gShader.cfg.saturation);
     if (gShader.locContrast    >= 0) glUniform1f(gShader.locContrast, gShader.cfg.contrast);
     if (gShader.locSkipHudMask >= 0) glUniform1i(gShader.locSkipHudMask, gShader.cfg.skipHudMask);
+    if (gShader.locEnabled     >= 0) glUniform1i(gShader.locEnabled, gShader.cfg.enabled ? 1 : 0);
 
     glBindVertexArray(gShader.vao);
     glDrawArrays(GL_TRIANGLES, 0, 6);
-    glBindVertexArray(0);
 
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindVertexArray(static_cast<GLuint>(prevVao));
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex2D));
+    glActiveTexture(static_cast<GLenum>(prevActiveTex));
     glUseProgram(static_cast<GLuint>(prevProgram));
 }
 
@@ -279,6 +327,10 @@ extern "C" void ModernShader_SetParams(float bloom, float wave, float sat, float
     gShader.cfg.saturation    = sat;
     gShader.cfg.contrast      = contrast;
     gShader.cfg.skipHudMask   = skipHud;
+}
+
+extern "C" void ModernShader_SetEnabled(int enabled) {
+    gShader.cfg.enabled = (enabled != 0);
 }
 
 extern "C" void ModernShader_RenderFrame(unsigned int texId, float dt) {
