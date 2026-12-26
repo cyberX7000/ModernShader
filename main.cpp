@@ -23,7 +23,17 @@ void OnSatChanged(int nOld, int nNew, void* pData) { gSaturation = nNew / 100.0f
 void OnConChanged(int nOld, int nNew, void* pData) { gContrast   = nNew / 100.0f; }
 void OnBriChanged(int nOld, int nNew, void* pData) { gBrightness = nNew / 100.0f; }
 void OnWarChanged(int nOld, int nNew, void* pData) { gWarmth     = nNew / 100.0f; }
-
+void OnRenderEffects(void* pData)
+{
+    GLint vp[4];
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(vp[0], vp[1] + vp[3] - 200, 200, 200);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+}
 const char* kColorGradeGLSL = R"(
 vec3 ModernGrade(vec3 c) {
     c = (c - 0.5) * 1.08 + 0.5;
@@ -54,6 +64,7 @@ ON_MOD_LOAD()
         sautils->AddSliderItem(SetType_Mods, "Contrast",   108, 0, 200, OnConChanged);
         sautils->AddSliderItem(SetType_Mods, "Brightness", 103, 0, 200, OnBriChanged);
         sautils->AddSliderItem(SetType_Mods, "Warmth",       4, -50, 50, OnWarChanged);
+                sautils->AddOnRenderListener(ROType_Effects, OnRenderEffects);
         logger->Info("SAUtils OK, sliders added");
     } else {
         logger->Error("SAUtils not found!");
