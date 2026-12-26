@@ -10,7 +10,7 @@ jobs:
           git clone --depth 1 https://github.com/AndroidModLoader/AndroidModLoader.git aml-src
           cp -r aml-src/template_of_mod/mod ./mod
           ls -la mod
-                    git clone --depth 1 https://github.com/AndroidModLoader/JPatch.git jpatch-src
+                    git clone --depth 1 https://github.com/Pandagaming15/ColorMarker-Plugin-AML-Gta-Sa-Android-V1.2.git
           find jpatch-src -iname "*sautils*" -exec cp {} ./ \;
           ls -la
       - uses: nttld/setup-ndk@v1
