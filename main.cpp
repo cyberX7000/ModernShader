@@ -28,9 +28,12 @@ void OnSharpChanged(int, int n, void*) { gSharpen  = n / 100.0f; }
 
 typedef unsigned int (*SwapBuffersFn)(void* dpy, void* surf);
 SwapBuffersFn origSwapBuffers = nullptr;
-typedef void (*HudDrawFn)();
-HudDrawFn origHudDraw = nullptr;
-bool gHudHooked = false;
+typedef void (*DrawFn)();
+DrawFn origHudDraw = nullptr;
+DrawFn origHudAfterFade = nullptr;
+DrawFn origTouchDraw = nullptr;
+bool gAnyHooked = false;
+bool gAppliedThisFrame = false;
 int gSurfW = 0, gSurfH = 0;
 GLuint gProgram = 0, gTexture = 0;
 bool gShaderFailed = false;
@@ -205,12 +208,17 @@ void ApplyPostFX(int w, int h)
     if (wasCull) glEnable(GL_CULL_FACE);
 }
 
-void HookedHudDraw()
+void ApplyOnce()
 {
+    if (gAppliedThisFrame) return;
+    gAppliedThisFrame = true;
     if (gSurfW > 0 && gSurfH > 0)
         ApplyPostFX(gSurfW, gSurfH);
-    origHudDraw();
 }
+
+void HookedHudDraw() { ApplyOnce(); origHudDraw(); }
+void HookedHudAfterFade() { ApplyOnce(); origHudAfterFade(); }
+void HookedTouchDraw() { ApplyOnce(); origTouchDraw(); }
 
 unsigned int HookedSwapBuffers(void* dpy, void* surf)
 {
@@ -218,10 +226,22 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
     if (eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_WIDTH, &w) &&
         eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_HEIGHT, &h)) {
         gSurfW = w; gSurfH = h;
-        if (!gHudHooked)
+        if (!gAnyHooked)
             ApplyPostFX(w, h);
     }
+    gAppliedThisFrame = false;
     return origSwapBuffers(dpy, surf);
+}
+
+bool HookSym(void* game, const char* sym, void* hook, void** orig)
+{
+    uintptr_t addr = game ? aml->GetSym(game, sym) : 0;
+    if (addr && aml->Hook((void*)addr, hook, orig)) {
+        logger->Info("Hooked %s OK", sym);
+        return true;
+    }
+    logger->Error("Gagal hook %s", sym);
+    return false;
 }
 
 ON_MOD_PRELOAD()
@@ -234,25 +254,21 @@ ON_MOD_LOAD()
     logger->Info("ModernShader loaded - Poco X3 Pro preset");
     sautils = (ISAUtils*)GetInterface("SAUtils");
     if (sautils) {
-        sautils->AddSliderItem(SetType_Mods, "Saturation V4", 59, 0, 100, OnSatChanged);
-        sautils->AddSliderItem(SetType_Mods, "Contrast V2",   54, 0, 100, OnConChanged);
-        sautils->AddSliderItem(SetType_Mods, "Brightness V2", 52, 0, 100, OnBriChanged);
-        sautils->AddSliderItem(SetType_Mods, "Warmth V2",     54, 0, 100, OnWarChanged);
-        sautils->AddSliderItem(SetType_Mods, "Bloom V2",      35, 0, 100, OnBloomChanged);
-        sautils->AddSliderItem(SetType_Mods, "Vignette V2",   25, 0, 100, OnVigChanged);
-        sautils->AddSliderItem(SetType_Mods, "Sharpen V2",    30, 0, 100, OnSharpChanged);
+        sautils->AddSliderItem(SetType_Mods, "Saturation V5", 59, 0, 100, OnSatChanged);
+        sautils->AddSliderItem(SetType_Mods, "Contrast V3",   54, 0, 100, OnConChanged);
+        sautils->AddSliderItem(SetType_Mods, "Brightness V3", 52, 0, 100, OnBriChanged);
+        sautils->AddSliderItem(SetType_Mods, "Warmth V3",     54, 0, 100, OnWarChanged);
+        sautils->AddSliderItem(SetType_Mods, "Bloom V3",      35, 0, 100, OnBloomChanged);
+        sautils->AddSliderItem(SetType_Mods, "Vignette V3",   25, 0, 100, OnVigChanged);
+        sautils->AddSliderItem(SetType_Mods, "Sharpen V3",    30, 0, 100, OnSharpChanged);
         logger->Info("SAUtils OK, sliders added");
     } else {
         logger->Error("SAUtils not found!");
     }
     void* game = aml->GetLibHandle("libGTASA.so");
-    uintptr_t hudSym = game ? aml->GetSym(game, "_ZN4CHud4DrawEv") : 0;
-    if (hudSym && aml->Hook((void*)hudSym, (void*)HookedHudDraw, (void**)&origHudDraw)) {
-        gHudHooked = true;
-        logger->Info("CHud::Draw hooked OK, HUD/menu aman");
-    } else {
-        logger->Error("CHud::Draw gagal di-hook, fallback mode lama");
-    }
+    gAnyHooked  = HookSym(game, "_ZN4CHud4DrawEv", (void*)HookedHudDraw, (void**)&origHudDraw);
+    gAnyHooked |= HookSym(game, "_ZN4CHud13DrawAfterFadeEv", (void*)HookedHudAfterFade, (void**)&origHudAfterFade);
+    gAnyHooked |= HookSym(game, "_ZN15CTouchInterface4DrawEv", (void*)HookedTouchDraw, (void**)&origTouchDraw);
     void* egl = aml->GetLibHandle("libEGL.so");
     uintptr_t swapSym = egl ? aml->GetSym(egl, "eglSwapBuffers") : 0;
     if (swapSym && aml->Hook((void*)swapSym, (void*)HookedSwapBuffers, (void**)&origSwapBuffers))
