@@ -12,7 +12,7 @@ jobs:
           ls -la mod
                     git clone --depth 1 https://github.com/Pandagaming15/ColorMarker-Plugin-AML-Gta-Sa-Android-V1.2.git jpatch-src
           find jpatch-src -iname "*sautils*" -exec cp {} ./ \;
-                    grep -rin "sautils" jpatch-src || true; find jpatch-src -type f
+                              curl -s "https://api.github.com/orgs/AndroidModLoader/repos?per_page=100" | grep '"name"'
       - uses: nttld/setup-ndk@v1
         with:
           ndk-version: r25c
