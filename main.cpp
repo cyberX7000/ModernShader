@@ -32,8 +32,10 @@ typedef void (*DrawFn)();
 DrawFn origHudDraw = nullptr;
 DrawFn origHudAfterFade = nullptr;
 DrawFn origTouchDraw = nullptr;
+DrawFn origRender2d = nullptr;
 bool gAnyHooked = false;
 bool gAppliedThisFrame = false;
+int gFramesSinceApply = 0;
 int gSurfW = 0, gSurfH = 0;
 GLuint gProgram = 0, gTexture = 0;
 bool gShaderFailed = false;
@@ -47,7 +49,13 @@ GLuint CompileShader(GLenum type, const char* src)
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { glDeleteShader(s); return 0; }
+    if (!ok) {
+        char log[512] = {};
+        glGetShaderInfoLog(s, sizeof(log) - 1, nullptr, log);
+        logger->Error("Shader compile gagal: %s", log);
+        glDeleteShader(s);
+        return 0;
+    }
     return s;
 }
 
@@ -62,7 +70,13 @@ bool InitPostFX()
         "varying vec2 vUv;\n"
         "uniform sampler2D uTex;\n"
         "uniform vec2 uTexel;\n"
-        "uniform float uSat, uCon, uBri, uWarm, uBloom, uVig, uSharp;\n"
+        "uniform float uSat;\n"
+        "uniform float uCon;\n"
+        "uniform float uBri;\n"
+        "uniform float uWarm;\n"
+        "uniform float uBloom;\n"
+        "uniform float uVig;\n"
+        "uniform float uSharp;\n"
         "void main() {\n"
         "  vec3 c = texture2D(uTex, vUv).rgb;\n"
         "  vec3 blur = texture2D(uTex, vUv + vec2(uTexel.x, 0.0)).rgb\n"
@@ -104,7 +118,13 @@ bool InitPostFX()
     glDeleteShader(fs);
     GLint ok = 0;
     glGetProgramiv(gProgram, GL_LINK_STATUS, &ok);
-    if (!ok) { gProgram = 0; return false; }
+    if (!ok) {
+        char log[512] = {};
+        glGetProgramInfoLog(gProgram, sizeof(log) - 1, nullptr, log);
+        logger->Error("Program link gagal: %s", log);
+        gProgram = 0;
+        return false;
+    }
     glGenTextures(1, &gTexture);
     glBindTexture(GL_TEXTURE_2D, gTexture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -112,6 +132,7 @@ bool InitPostFX()
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     gTexW = gTexH = 0;
+    logger->Info("PostFX init OK");
     return true;
 }
 
@@ -122,7 +143,14 @@ void ApplyPostFX(int w, int h)
     if (ctx == EGL_NO_CONTEXT) return;
     if (ctx != gCtx) { gCtx = ctx; gProgram = 0; gTexture = 0; gShaderFailed = false; }
     if (!gProgram && !gShaderFailed && !InitPostFX()) gShaderFailed = true;
-    if (!gProgram) return;
+    if (!gProgram) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(w / 2 - 100, h / 2 - 100, 200, 200);
+        glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+        return;
+    }
 
     GLint prevProgram = 0, prevFbo = 0, prevTex = 0, prevActive = 0;
     GLint prevArrayBuf = 0, prevElemBuf = 0, vp[4];
@@ -212,6 +240,7 @@ void ApplyOnce()
 {
     if (gAppliedThisFrame) return;
     gAppliedThisFrame = true;
+    gFramesSinceApply = 0;
     if (gSurfW > 0 && gSurfH > 0)
         ApplyPostFX(gSurfW, gSurfH);
 }
@@ -219,6 +248,7 @@ void ApplyOnce()
 void HookedHudDraw() { ApplyOnce(); origHudDraw(); }
 void HookedHudAfterFade() { ApplyOnce(); origHudAfterFade(); }
 void HookedTouchDraw() { ApplyOnce(); origTouchDraw(); }
+void HookedRender2d() { ApplyOnce(); origRender2d(); }
 
 unsigned int HookedSwapBuffers(void* dpy, void* surf)
 {
@@ -226,8 +256,11 @@ unsigned int HookedSwapBuffers(void* dpy, void* surf)
     if (eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_WIDTH, &w) &&
         eglQuerySurface((EGLDisplay)dpy, (EGLSurface)surf, EGL_HEIGHT, &h)) {
         gSurfW = w; gSurfH = h;
-        if (!gAnyHooked)
-            ApplyPostFX(w, h);
+        if (!gAppliedThisFrame) {
+            gFramesSinceApply++;
+            if (!gAnyHooked || gFramesSinceApply > 90)
+                ApplyPostFX(w, h);
+        }
     }
     gAppliedThisFrame = false;
     return origSwapBuffers(dpy, surf);
@@ -259,14 +292,15 @@ ON_MOD_LOAD()
         sautils->AddSliderItem(SetType_Mods, "Brightness V3", 52, 0, 100, OnBriChanged);
         sautils->AddSliderItem(SetType_Mods, "Warmth V3",     54, 0, 100, OnWarChanged);
         sautils->AddSliderItem(SetType_Mods, "Bloom V3",      35, 0, 100, OnBloomChanged);
-        sautils->AddSliderItem(SetType_Mods, "Vignette V3",   25, 0, 100, OnVigChanged);
-        sautils->AddSliderItem(SetType_Mods, "Sharpen V3",    30, 0, 100, OnSharpChanged);
+        sautils->AddSliderItem(SetType_Mods, "Vignette V4",   25, 0, 100, OnVigChanged);
+        sautils->AddSliderItem(SetType_Mods, "Sharpen V4",    30, 0, 100, OnSharpChanged);
         logger->Info("SAUtils OK, sliders added");
     } else {
         logger->Error("SAUtils not found!");
     }
     void* game = aml->GetLibHandle("libGTASA.so");
-    gAnyHooked  = HookSym(game, "_ZN4CHud4DrawEv", (void*)HookedHudDraw, (void**)&origHudDraw);
+    gAnyHooked  = HookSym(game, "_Z13Render2dStuffv", (void*)HookedRender2d, (void**)&origRender2d);
+    gAnyHooked |= HookSym(game, "_ZN4CHud4DrawEv", (void*)HookedHudDraw, (void**)&origHudDraw);
     gAnyHooked |= HookSym(game, "_ZN4CHud13DrawAfterFadeEv", (void*)HookedHudAfterFade, (void**)&origHudAfterFade);
     gAnyHooked |= HookSym(game, "_ZN15CTouchInterface4DrawEv", (void*)HookedTouchDraw, (void**)&origTouchDraw);
     void* egl = aml->GetLibHandle("libEGL.so");
