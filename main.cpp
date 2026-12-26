@@ -32,7 +32,7 @@ void OnSharpChanged(int nOld, int nNew, void* pData) { gSharpen = nNew / 100.0f;
 void ApplyPostFX();
 void OnRenderEffects(void* pData)
 {
-        ApplyPostFX();
+        //ApplyPostFX();
 }
 const char* kColorGradeGLSL = R"(
 vec3 ModernGrade(vec3 c) {
