@@ -15,6 +15,7 @@ jobs:
                     find sautils-src -type f -iname "isautils.h"
           find sautils-src -type f -iname "isautils.h" -exec cp {} mod/ \;
           ls -la mod
+          cat mod/isautils.h
       - uses: nttld/setup-ndk@v1
         with:
           ndk-version: r25c
